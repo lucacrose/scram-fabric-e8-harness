@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -26,7 +27,7 @@ _PROC_LOOP = (
     'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; '
     "c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
 )
-_STRAY_CASE = '*tcpdump*|*hping3*|*"python3 -"*|*ping -6*'
+_STRAY_CASE = ('*tcpdump*|*hping3*|*probe.py*|*actor.py*|*"python3 -"*|*ping -6*')
 
 
 def _stray_scan(sess: E8Session, where: str) -> list[str]:
@@ -42,7 +43,8 @@ def _stray_scan(sess: E8Session, where: str) -> list[str]:
 
 
 def sweep_strays(sess: E8Session) -> dict:
-    where = ("clients-attacker", "clients-innocent", "victim", "router")
+    # scram included: the trial actor may fall back to running there.
+    where = ("clients-attacker", "clients-innocent", "victim", "router", "scram")
     detail, problems = {}, []
     for w in where:
         before = _stray_scan(sess, w)
@@ -90,7 +92,8 @@ def django_clear(sess: E8Session) -> list:
 
 def _gobgp_counts(sess: E8Session) -> dict:
     out = {}
-    for fam in ("ipv6 unicast", "ipv6-flowspec", "ipv4-flowspec"):
+    # gobgp family names: ipv6 (unicast), ipv6-flowspec, ipv4-flowspec.
+    for fam in ("ipv6", "ipv6-flowspec", "ipv4-flowspec"):
         o, e = sess.run(sess.nodes["scram"],
                         f"docker exec scram-gobgp-1 gobgp -j rib -a {fam}", timeout=60)
         try:
@@ -103,7 +106,7 @@ def _gobgp_counts(sess: E8Session) -> dict:
 def gobgp_sweep(sess: E8Session) -> dict:
     """Withdraw anything still in the global RIB, via gobgp CLI (idempotent)."""
     withdrawn = []
-    for fam in ("ipv6 unicast", "ipv6-flowspec", "ipv4-flowspec"):
+    for fam in ("ipv6", "ipv6-flowspec", "ipv4-flowspec"):
         o, _ = sess.run(sess.nodes["scram"],
                         f"docker exec scram-gobgp-1 gobgp -j rib -a {fam}", timeout=60)
         try:
@@ -121,7 +124,8 @@ def gobgp_sweep(sess: E8Session) -> dict:
 def _frr_counts(sess: E8Session) -> dict:
     router = sess.nodes["router"]
     o, _ = sess.run(router, 'vtysh -c "show bgp ipv6 unicast summary"', timeout=60)
-    uc = _count_from(o, "Route Distinguishers", "Total network routes")
+    m = re.search(r"RIB entries\s+(\d+)", o)
+    uc = int(m.group(1)) if m else -1
     o2, _ = sess.run(router, 'vtysh -c "show bgp ipv6 flowspec"', timeout=60)
     fs = 0 if "No Flow" in o2 or not o2.strip() else o2.lower().count("destination")
     o3, _ = sess.sudo(router, "ipset list -n | grep -c . || true; "
@@ -132,18 +136,12 @@ def _frr_counts(sess: E8Session) -> dict:
             "mangle_rules": int(lines[1]) if len(lines) > 1 else 0}
 
 
-def _count_from(text: str, *_unused) -> int:
-    for ln in text.splitlines():
-        if ln.strip().isdigit():
-            return int(ln.strip())
-    return -1
-
-
 def assert_bgp(sess: E8Session) -> dict:
     nbr = cfg()["segments"]["to-scram"]["scram_ip"]
     o, _ = sess.run(sess.nodes["scram"],
                     "docker exec scram-gobgp-1 gobgp -j neigh", timeout=60)
-    est = "Established" in o or '"established":true' in o.replace(" ", ":")
+    # gobgp JSON reports sessionState "ESTABLISHED" (uppercase).
+    est = nbr in o and re.search(r"established", o, re.I) is not None
     return {"ok": est, "evidence": o[:400]}
 
 
@@ -153,8 +151,8 @@ def assert_reachability(sess: E8Session) -> dict:
     bad, per_flow = [], {}
     for name, f in c["flows"].items():
         ns = f["netns"]
-        tool = (f"timeout 10 hping36 -S -p {f['dst_port']} -c 3 {victim}"
-                if f.get("protocol") == 6 else
+        tool = (f"timeout 10 hping36 -S -p {f['dport']} -c 3 {victim}"
+                if f.get("proto") == "tcp" else
                 f"ping -6 -c 3 -W 2 {victim}")
         out, err = sess.run(sess.nodes["clients"],
                             f"ip netns exec {ns} {tool}", timeout=60)

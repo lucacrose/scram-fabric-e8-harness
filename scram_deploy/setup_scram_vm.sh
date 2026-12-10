@@ -11,6 +11,16 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 >/dev/null
 systemctl enable --now docker
 
+# The VM's resolv.conf points at the systemd-resolved stub (127.0.0.53), which
+# docker build containers cannot reach -> "Temporary failure resolving
+# deb.debian.org" mid-build. Give the daemon real resolvers (reachable from the
+# FABRIC management network) before any build runs.
+if [ ! -f /etc/docker/daemon.json ]; then
+  mkdir -p /etc/docker
+  printf '{\n  "dns": ["8.8.8.8", "1.1.1.1"]\n}\n' > /etc/docker/daemon.json
+  systemctl restart docker
+fi
+
 # Data NIC: parent for the ipvlan, but the host itself holds no data address.
 nic=$(e8_iface to-scram)
 ip -6 addr flush dev "$nic" scope global || true

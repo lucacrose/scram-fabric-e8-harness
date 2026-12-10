@@ -9,7 +9,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   chrony python3 python3-yaml git curl jq tcpdump iproute2 \
-  iputils-ping traceroute6 hping3 >/dev/null
+  iputils-ping traceroute hping3 >/dev/null
 
 hostnamectl set-hostname "e8-${ROLE}"
 

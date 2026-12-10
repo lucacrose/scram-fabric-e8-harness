@@ -67,16 +67,38 @@ tar -xzf /opt/e8/scram-app.tgz -C /opt/scram
 # The fabric overlay lives in the harness repo, not in the app tarball.
 cp /opt/e8/harness/scram_deploy/compose.fabric.yml /opt/scram/compose.fabric.yml
 
-# 10 GB root (project cap, R-5): reclaim buildkit cache before (re)building and
-# log free space so every attempt leaves disk evidence next to its outcome.
+# 10 GB root (project cap, R-5). Live-VM numbers: stack images 4.2 GB
+# (content-shared), buildkit cache alone grew to 1.9 GB and filled the disk.
+# So: free cache/apt/journal, drop the orphan docs image, and skip --build
+# when the images provably match the deployed tarball (hash marker). A stale
+# image would silently measure old code, so the marker gates the shortcut.
+apt-get clean
+journalctl --vacuum-size=50M >/dev/null 2>&1 || true
 docker builder prune -f >/dev/null 2>&1 || true
-docker image prune -f >/dev/null 2>&1 || true
+docker image rm scram_local_docs:latest >/dev/null 2>&1 || true
 echo "disk: $(df -h / | awk 'NR==2{print $4 " free of " $2}')"
 
 cd /opt/scram
 export CI_PROJECT_DIR=/opt/scram
-docker compose -f compose.yml -f compose.override.local.yml -f compose.fabric.yml \
-  up -d --build
+CUR_SHA=$(awk '{print $1}' /opt/e8/scram-app.tgz.sha256)
+PREV_SHA=$(cat /opt/scram/.e8-image-sha 2>/dev/null || true)
+STACK_IMAGES="scram_local_django scram_production_postgres scram-translator
+  scram-translator-secondary scram-celery-worker scram-celery-worker-secondary
+  scram-celery-beat scram-celery-beat-secondary scram-flower
+  scram-flower-secondary redis:8.6 jauderho/gobgp:v4.8.0"
+if [ "$CUR_SHA" = "$PREV_SHA" ] && \
+   docker image inspect $STACK_IMAGES >/dev/null 2>&1; then
+  echo "images match tarball $CUR_SHA; up without --build"
+  docker compose -f compose.yml -f compose.override.local.yml -f compose.fabric.yml up -d
+else
+  echo "building images for tarball $CUR_SHA"
+  docker compose -f compose.yml -f compose.override.local.yml -f compose.fabric.yml \
+    up -d --build
+  echo "$CUR_SHA" > /opt/scram/.e8-image-sha
+fi
+# Build repopulated the buildkit cache after layer extraction; free it again,
+# the stack runs from images, not cache.
+docker builder prune -f >/dev/null 2>&1 || true
 
 # Gate P1 item 4 needs gobgp up before we ping router-vm from it.
 for i in $(seq 1 60); do

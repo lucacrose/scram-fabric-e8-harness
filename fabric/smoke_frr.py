@@ -84,9 +84,12 @@ def main(argv=None) -> int:
     # gobgp CLI flowspec syntax; try the two encodings SCRAM could produce and
     # keep whichever the CLI accepts. rate=0 is FRR's documented drop trigger.
     spec_variants = [
-        f'destination {victim}/128, protocol {fa.get("protocol", 6)}, '
-        f'destination-port {fa.get("dst_port", 22)}, action rate 0',
-        f'destination {victim}/128, action rate 0',
+        # gobgp CLI short keys (documented form), then RFC-style long keys as
+        # fallback. rate 0 is FRR's documented drop trigger.
+        f'dst {victim}/128, src {fa["src"]}/128, proto tcp, dport {fa["dport"]}, action rate 0',
+        f'dst {victim}/128, proto tcp, dport {fa["dport"]}, action rate 0',
+        f'dst {victim}/128, action rate 0',
+        f'destination {victim}/128, protocol 6, destination-port {fa["dport"]}, action rate 0',
     ]
     injected = None
     for spec in spec_variants:
@@ -117,7 +120,7 @@ def main(argv=None) -> int:
     # ping is ICMP, not the filtered TCP/22 flow: use hping3 for the real match.
     out, err = sess.run(sess.nodes["clients"],
                         f"ip netns exec attacker timeout 12 hping36 -S -p "
-                        f"{fa.get('dst_port', 22)} -c 5 {victim} 2>&1 || true", timeout=60)
+                        f"{fa['dport']} -c 5 {victim} 2>&1 || true", timeout=60)
     dropped = re.search(r"0 packets received", out) or "100.0% packet loss" in out
     step("S4a attack flow (TCP match) dropped", out, bool(dropped))
     out, err = sess.run(sess.nodes["clients"],

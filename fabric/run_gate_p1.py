@@ -67,8 +67,8 @@ def main(argv=None) -> int:
     check(f"gobgp container -> {router_ip}", "0% packet loss" in out or "AS:" in (out + err),
           (out + err)[:600])
     out, err = sess.run(sess.nodes["scram"], "docker exec scram-gobgp-1 gobgp neigh", timeout=60)
-    established = "Established" in out or "Idle" not in out  # session present = path proven
-    check(f"gobgp session to {router_ip} exists", router_ip in out, (out + err)[:600])
+    check(f"gobgp session to {router_ip} Established",
+          router_ip in out and "Established" in out, (out + err)[:600])
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = Path.home() / "Documents/Code/Github/SCRAM/experiment/results/raw/e8" / \

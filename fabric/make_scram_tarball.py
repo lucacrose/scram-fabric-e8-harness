@@ -13,6 +13,7 @@ upload_file, never pushed anywhere.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import subprocess
 import sys
 import tarfile
@@ -51,7 +52,13 @@ def build(dest_dir: Path) -> Path:
             p = REPO / rel
             if p.exists():
                 tf.add(p, arcname=rel)
-    print(f"{len(flist)} files -> {out} ({out.stat().st_size/1e6:.1f} MB)")
+    # Evidence chain: the trial manifest claims "deployed == tarball", so every
+    # build gets a sha256 sidecar (hash only, no secrets) next to the tgz.
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    out.with_suffix(out.suffix + ".sha256").write_text(
+        f"{digest}  {out.name}\n", encoding="utf-8")
+    print(f"{len(flist)} files -> {out} ({out.stat().st_size/1e6:.1f} MB) "
+          f"sha256={digest}")
     return out
 
 

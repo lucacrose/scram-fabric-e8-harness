@@ -60,6 +60,7 @@ docker network inspect scram_data >/dev/null 2>&1 || \
 
 # Deploy the app tree.
 test -f /opt/e8/scram-app.tgz
+sha256sum /opt/e8/scram-app.tgz | tee /opt/e8/scram-app.tgz.sha256
 mkdir -p /opt/scram
 tar -xzf /opt/e8/scram-app.tgz -C /opt/scram
 

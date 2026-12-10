@@ -454,6 +454,12 @@ def main(argv=None) -> int:
         "lease_end": sess.slice.get_lease_end(), "topology": f"topo-{topo}",
         "nodes": {r: {"site": n.get_site()} for r, n in sess.nodes.items()},
         "fabric_yaml_sha256": sha256(EXP_DIR / "config/fabric.yaml"),
+        "deployed_stack": "SCRAM f78a0a5 + lab delta; tarball sha256 recorded "
+                          "on the VM (/opt/e8/scram-app.tgz.sha256) with a "
+                          "local sidecar next to the tgz; compose order "
+                          "compose.yml + compose.override.local.yml + "
+                          "compose.fabric.yml; docs service behind e8-off "
+                          "profile (10 GB disk cap, R-14)",
         "prereg": "notes/prereg-e8-frr.md",
         "actor_host": actor_host,
         "clock": {"protocol": "clients-vm single clock (probes+actor)"

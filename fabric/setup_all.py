@@ -93,8 +93,20 @@ def main(argv=None) -> int:
     log(f"inventory -> {inv}")
 
     tarball = None
-    if "scram" in args.roles.split(",") and not args.skip_tarball:
-        tarball = build_tarball(Path.home() / "Documents/Code/backup/e8-tarballs")
+    if "scram" in args.roles.split(","):
+        tdir = Path.home() / "Documents/Code/backup/e8-tarballs"
+        if not args.skip_tarball:
+            tarball = build_tarball(tdir)
+        else:
+            # "reuse" only helps if the tgz actually reached the VM; a fresh
+            # scram-vm has no /opt/e8/scram-app.tgz, so fall back to the newest
+            # locally built tarball rather than leaving /opt/scram empty.
+            have, _ = sess.run(sess.nodes["scram"],
+                               "test -f /opt/e8/scram-app.tgz && echo HAVE", timeout=60)
+            if "HAVE" not in have:
+                local = sorted(tdir.glob("scram-app-*.tgz"))
+                tarball = Path(local[-1]) if local else build_tarball(tdir)
+                log(f"[scram] VM has no tgz; uploading {tarball.name}")
 
     for role in args.roles.split(","):
         prep_node(sess, role, tarball)

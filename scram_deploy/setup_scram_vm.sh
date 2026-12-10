@@ -29,6 +29,9 @@ test -f /opt/e8/scram-app.tgz
 mkdir -p /opt/scram
 tar -xzf /opt/e8/scram-app.tgz -C /opt/scram
 
+# The fabric overlay lives in the harness repo, not in the app tarball.
+cp /opt/e8/harness/scram_deploy/compose.fabric.yml /opt/scram/compose.fabric.yml
+
 cd /opt/scram
 export CI_PROJECT_DIR=/opt/scram
 docker compose -f compose.yml -f compose.override.local.yml -f compose.fabric.yml \

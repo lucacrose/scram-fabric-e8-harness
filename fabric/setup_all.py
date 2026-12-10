@@ -47,6 +47,9 @@ def ifaces_env(sess: E8Session, role: str) -> str:
 def prep_node(sess: E8Session, role: str, tarball: Path | None) -> None:
     node = sess.nodes[role]
     log(f"[{role}] staging files ...")
+    # /opt/e8 must be writable by the node user (git clone) and by root scripts.
+    user = node.get_username()
+    sess.sudo(node, f"mkdir -p /opt/e8 /opt/e8/config && chown -R {user} /opt/e8")
     sess.upload_text(node, ifaces_env(sess, role), "/opt/e8/e8_ifaces.env")
     sess.upload(node, ROOT.parent / "SCRAM/experiment/config/fabric.yaml",
                 "/opt/e8/config/fabric.yaml", sudo=True)

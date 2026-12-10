@@ -68,12 +68,14 @@ def prep_node(sess: E8Session, role: str, tarball: Path | None) -> None:
 def run_setup(sess: E8Session, role: str, script: str, timeout: int = 1800) -> None:
     log(f"[{role}] running {script} ...")
     out, err = sess.sudo(node=sess.nodes[role],
-                         command=f"cd /opt/e8/harness && bash setup/common.sh {role} && bash {script}",
+                         command=f"cd /opt/e8/harness && bash setup/common.sh {role} "
+                                 f"&& bash {script}; echo E8_RC=$?",
                          timeout=timeout)
     tail = (out or "").strip().splitlines()[-12:]
     log(f"[{role}] done:\n          " + "\n          ".join(tail))
-    if err and "error" in err.lower():
-        log(f"[{role}] stderr tail: " + " | ".join(err.strip().splitlines()[-6:]))
+    if not any(ln.endswith("E8_RC=0") for ln in (out or "").splitlines()):
+        raise RuntimeError(f"[{role}] {script} failed: "
+                           + " | ".join((err or out or "").strip().splitlines()[-8:]))
 
 
 def main(argv=None) -> int:
@@ -94,7 +96,8 @@ def main(argv=None) -> int:
 
     for role in args.roles.split(","):
         prep_node(sess, role, tarball)
-        run_setup(sess, role, ROLE_SCRIPT[role])
+        run_setup(sess, role, ROLE_SCRIPT[role],
+                  timeout=3600 if role == "scram" else 1800)
     log("all roles set up")
     return 0
 

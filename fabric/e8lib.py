@@ -100,8 +100,18 @@ class E8Session:
 
     def run(self, node, command: str, input: str | None = None,
             timeout: float = 180, check: bool = False) -> tuple[str, str]:
-        stdout, stderr = node.execute(command, input=input, verbose=False,
-                                      director=self.slice_name, timeout=timeout)
+        if input is not None:
+            # fablib 2.0.9 Node.execute() has no input= kwarg; feed stdin inline.
+            command = f"printf %s {shlex.quote(input)} | {command}"
+        # fablib 2.0.9 wraps the string as `timeout N <command>`: only the FIRST
+        # command of the string is exec'd by timeout, so builtins (`cd`) and the
+        # rest of a chain silently never run. Always hand timeout one real shell.
+        command = f"bash -c {shlex.quote(command)}"
+        # fablib 2.0.9 signature: execute(command, ..., quiet, read_timeout,
+        # timeout, display) - no verbose/director/input kwargs.
+        stdout, stderr = node.execute(command, quiet=True, display=False,
+                                      timeout=int(timeout),
+                                      read_timeout=max(10, int(timeout)))
         if check and stderr and "stderr" in (stderr or "").lower():
             pass  # node.execute folds errors into stderr; callers decide
         return stdout or "", stderr or ""
@@ -119,7 +129,7 @@ class E8Session:
         target = remote
         if sudo:
             target = f"/tmp/_e8_{local.name}"
-        node.upload_file(str(local), target, verbose=False)
+        node.upload_file(str(local), target)
         if sudo:
             self.sudo(node, f"mkdir -p {shlex.quote(os.path.dirname(remote))} && "
                             f"mv -f {shlex.quote(target)} {shlex.quote(remote)}")
@@ -137,7 +147,8 @@ class E8Session:
     def download(self, node, remote: str, local: Path | str) -> Path:
         local = Path(local)
         local.parent.mkdir(parents=True, exist_ok=True)
-        node.download_file(remote, str(local), verbose=False)
+        # fablib 2.0.9: download_file(local_file_path, remote_file_path)
+        node.download_file(local_file_path=str(local), remote_file_path=remote)
         return local
 
     # --- inventory ----------------------------------------------------------
@@ -155,7 +166,7 @@ class E8Session:
             for i in node.get_interfaces():
                 ifs.append({
                     "name": i.get_name(),
-                    "os_name": i.get_os_name() if hasattr(i, "get_os_name") else i.get_os_interface(),
+                    "os_name": i.get_device_name(),
                     "component": i.get_component().get_model(),
                     "network": (i.get_network().get_name() if i.get_network() else None),
                     "mac": i.get_mac(),

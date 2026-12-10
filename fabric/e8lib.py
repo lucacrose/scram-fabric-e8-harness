@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,14 @@ def _windows_safe_ntf(*args, **kwargs):
 
 
 tempfile.NamedTemporaryFile = _windows_safe_ntf
+
+# Any stream that shows VM output gets replace-on-unencodable: a cp1252 console
+# must never kill a live slice run mid-flight.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except (AttributeError, OSError):
+        pass
 
 import yaml  # noqa: E402
 
@@ -67,8 +76,15 @@ def utc() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_CTRL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\r")
+
+
 def log(msg: str) -> None:
-    print(f"[{utc()}] {msg}", flush=True)
+    # VM output can carry ANSI progress garbage and codepoints the Windows
+    # console (cp1252) cannot encode; never let logging kill a live slice run.
+    msg = _CTRL.sub("", str(msg))
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(f"[{utc()}] " + msg.encode(enc, "replace").decode(enc), flush=True)
 
 
 class E8Session:

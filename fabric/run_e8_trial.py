@@ -316,9 +316,9 @@ def main(argv=None) -> int:
         actions.append({"op": "delete", "delay_s": del_at})  # path resolved by the actor
 
     # Management addressing is an IPv6 literal, so the URL needs brackets;
-    # e8-api6.service (socat v6 :8001 -> v4 :8000) is the real v6 front because
+    # e8-api6.service (socat v6 :8100 -> v4 :8000) is the real v6 front because
     # docker's [::]:8000 publish does not take connections on this daemon.
-    base = f"http://[{sess.nodes['scram'].get_management_ip()}]:8001"
+    base = f"http://[{sess.nodes['scram'].get_management_ip()}]:8100"
     actor_host, actor_events_file = "clients", f"{remote_dir}/actor.jsonl"
     if actions and not api_reachable(sess, base):
         log("SCRAM API not reachable from clients-vm; actor falls back to scram-vm")

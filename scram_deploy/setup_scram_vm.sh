@@ -14,15 +14,16 @@ systemctl enable --now docker
 # IPv6 front for the SCRAM API: docker's [::]:8000 bind is decorative on this
 # daemon (v6 connects fail; v4 publishes work, but FABRIC management is
 # v6-only). socat gives clients-vm a real v6 listener so the actor can keep
-# the single-clock placement frozen in the prereg. Port 8001 because docker
-# already holds 8000 on [::].
+# the single-clock placement frozen in the prereg. Port 8100: 8000 is held by
+# docker's dual bind and 8001 by the django-secondary publish in the lab
+# override.
 cat > /etc/systemd/system/e8-api6.service <<'EOF'
 [Unit]
-Description=E8 IPv6 front for the SCRAM API (v6 :8001 -> v4 :8000)
+Description=E8 IPv6 front for the SCRAM API (v6 :8100 -> v4 :8000)
 After=docker.service
 
 [Service]
-ExecStart=/usr/bin/socat TCP6-LISTEN:8001,reuseaddr,fork TCP:127.0.0.1:8000
+ExecStart=/usr/bin/socat TCP6-LISTEN:8100,reuseaddr,fork TCP:127.0.0.1:8000
 Restart=always
 
 [Install]

@@ -56,7 +56,10 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now e8-victim
+systemctl enable e8-victim
+# enable --now is a no-op when the (old, host-netns) instance is still active;
+# restart unconditionally so the new ExecStart (ip netns exec) actually runs.
+systemctl restart e8-victim
 sleep 2
 systemctl is-active e8-victim
 

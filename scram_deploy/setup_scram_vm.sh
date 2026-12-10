@@ -29,7 +29,8 @@ Restart=always
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now e8-api6
+systemctl enable e8-api6
+systemctl restart e8-api6
 
 # Container DNS: the FABRIC management network filters 8.8.8.8/1.1.1.1 and only
 # serves the site's IPv6 resolvers (resolvectl shows them on the mgmt NIC), but

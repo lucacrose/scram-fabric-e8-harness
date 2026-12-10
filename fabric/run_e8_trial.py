@@ -177,9 +177,11 @@ def start_capture(sess: E8Session, tid: str, remote_dir: str) -> None:
     c = cfg()["capture"]
     ts = f"--time-stamp-precision={c['precision']} -w"
     bpf = shlex.quote(c["bpf_probe_flows"])
+    # victim NIC lives in netns victim (victim.sh); the process table is shared
+    # so stop_capture's host-side pkill still reaches these tcpdumps.
     sess.sudo(sess.nodes["victim"],
-              f"nohup tcpdump -i any -nn {ts} {remote_dir}/victim.pcap {bpf} "
-              ">/dev/null 2>&1 &")
+              f"ip netns exec victim nohup tcpdump -i any -nn {ts} "
+              f"{remote_dir}/victim.pcap {bpf} >/dev/null 2>&1 &")
     for ns in ("attacker", "innocent"):
         sess.sudo(sess.nodes["clients"],
                   f"ip netns exec {ns} nohup tcpdump -i any -nn {ts} "
@@ -313,7 +315,10 @@ def main(argv=None) -> int:
         actions.append({"op": "post", "delay_s": post_at, "payload": payload})
         actions.append({"op": "delete", "delay_s": del_at})  # path resolved by the actor
 
-    base = f"http://{sess.nodes['scram'].get_management_ip()}:8000"
+    # Management addressing is an IPv6 literal, so the URL needs brackets;
+    # e8-api6.service (socat v6 :8001 -> v4 :8000) is the real v6 front because
+    # docker's [::]:8000 publish does not take connections on this daemon.
+    base = f"http://[{sess.nodes['scram'].get_management_ip()}]:8001"
     actor_host, actor_events_file = "clients", f"{remote_dir}/actor.jsonl"
     if actions and not api_reachable(sess, base):
         log("SCRAM API not reachable from clients-vm; actor falls back to scram-vm")

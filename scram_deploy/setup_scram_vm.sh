@@ -8,8 +8,28 @@ source /opt/e8/e8_ifaces.env
 CFG=/opt/e8/config/fabric.yaml
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 dnsmasq >/dev/null
+apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 dnsmasq socat >/dev/null
 systemctl enable --now docker
+
+# IPv6 front for the SCRAM API: docker's [::]:8000 bind is decorative on this
+# daemon (v6 connects fail; v4 publishes work, but FABRIC management is
+# v6-only). socat gives clients-vm a real v6 listener so the actor can keep
+# the single-clock placement frozen in the prereg. Port 8001 because docker
+# already holds 8000 on [::].
+cat > /etc/systemd/system/e8-api6.service <<'EOF'
+[Unit]
+Description=E8 IPv6 front for the SCRAM API (v6 :8001 -> v4 :8000)
+After=docker.service
+
+[Service]
+ExecStart=/usr/bin/socat TCP6-LISTEN:8001,reuseaddr,fork TCP:127.0.0.1:8000
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now e8-api6
 
 # Container DNS: the FABRIC management network filters 8.8.8.8/1.1.1.1 and only
 # serves the site's IPv6 resolvers (resolvectl shows them on the mgmt NIC), but

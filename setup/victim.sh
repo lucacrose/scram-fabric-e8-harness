@@ -1,27 +1,54 @@
 #!/usr/bin/env bash
-# victim-vm: data NIC addressing + the E3 victim service (TCP 22 banner, TCP 80
-# web page, UDP 53 echo - rover/victim.py, byte-identical to the E3 baseline).
-# victim.py binds 22/80/53 directly, so it runs as root under systemd.
+# victim-vm: E3 victim service (TCP 22 banner, TCP 80 web, UDP 53 echo -
+# rover/victim.py, byte-identical to the E3 baseline) inside netns `victim`,
+# with the data NIC moved into it.
+#
+# Two reasons, both found live on FABRIC:
+#  1. host sshd already listens on [::]:22, so victim.py's banner listener
+#     dies with EADDRINUSE and F-A would talk to sshd instead of the victim
+#     banner. In the lab victim.py ran in a container, which solved this;
+#     a netns is the FABRIC equivalent (processes stay visible to pkill).
+#  2. the host keeps its management DHCP default route; replying to data
+#     sources through it black-holes the return path. With the data NIC in
+#     the netns, the netns only ever learns data-plane routes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source setup/e8net.sh
 source /opt/e8/e8_ifaces.env
 CFG=/opt/e8/config/fabric.yaml
 
-nic=$(e8_iface to-victim)
+var="MAC_to_victim"; mac="${!var:?no MAC_to_victim in e8_ifaces.env}"
 addr=$(python3 -c "import sys,yaml;print(yaml.safe_load(open('$CFG'))['segments']['to-victim']['host_ip'])")
-e8_iface_up6 "$nic" "$addr"
+gw=$(python3 -c "import sys,yaml;print(yaml.safe_load(open('$CFG'))['segments']['to-victim']['router_ip'])")
+
+# Idempotent netns + NIC move. After a previous run the NIC lives in the
+# netns, so host-side MAC lookup can fail: look inside first.
+ip netns list | grep -qw victim || ip netns add victim
+nic=$(ip netns exec victim ip -o link | grep -i "$mac" | head -1 | awk -F': ' '{print $2}' | cut -d@ -f1 || true)
+if [ -z "$nic" ]; then
+  nic=$(ip -o link | grep -i "$mac" | head -1 | awk -F': ' '{print $2}' | cut -d@ -f1)
+  : "${nic:?interface with MAC $mac not found on host or in netns victim}"
+  ip addr flush dev "$nic" 2>/dev/null || true
+  ip link set "$nic" netns victim
+fi
+
+ip netns exec victim ip link set lo up 2>/dev/null || true
+ip netns exec victim sysctl -qw net.ipv6.conf.all.forwarding=0 >/dev/null
+ip netns exec victim ip -6 addr flush dev "$nic" scope global || true
+ip netns exec victim ip -6 addr add "${addr}/64" dev "$nic"
+ip netns exec victim ip link set "$nic" up
+ip netns exec victim ip -6 route replace 2001:db8::/32 via "$gw" dev "$nic"
 
 mkdir -p /opt/e8/victim
 cp -f /opt/e8/victim_src/victim.py /opt/e8/victim/victim.py
 
 cat > /etc/systemd/system/e8-victim.service <<'EOF'
 [Unit]
-Description=E8 victim service (TCP22 banner, TCP80 web, UDP53 echo)
+Description=E8 victim service (TCP22 banner, TCP80 web, UDP53 echo) in netns victim
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/e8/victim/victim.py
+ExecStart=/usr/sbin/ip netns exec victim /usr/bin/python3 /opt/e8/victim/victim.py
 Restart=always
 RestartSec=2
 
@@ -30,6 +57,10 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --now e8-victim
-sleep 1
+sleep 2
 systemctl is-active e8-victim
-echo "e8 victim setup done on $nic ($addr)"
+
+# Hard gate: the banner and web ports must be held by victim.py, not sshd.
+ip netns exec victim ss -ltn | grep -q ':22 '
+ip netns exec victim ss -ltn | grep -q ':80 '
+echo "e8 victim setup done: netns victim, $nic ($addr), default-data via $gw"

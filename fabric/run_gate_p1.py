@@ -55,20 +55,22 @@ def main(argv=None) -> int:
             f"ip netns exec {netns} traceroute6 -n -w 2 -m 4 {victim_ip}", timeout=60)
         check(f"netns {netns}: traceroute6 via {gw}", gw in out, out or err)
 
-    # 4. gobgp container reaches router-vm on the control segment
-    # ping may be absent in the gobgp image; TCP-179 reachability is equivalent
-    # evidence, and `gobgp neigh` proves the control-plane path end to end.
+    # 4. gobgp container on the control segment. The gobgp image is distroless
+    # (no sh/ping), so path evidence comes from router-vm pinging the ipvlan
+    # address, control-plane liveness from `gobgp global`, and the session
+    # state from gobgp itself ("Establ", truncated form in its table output).
     scram_ip = c["segments"]["to-scram"]["scram_ip"]
     router_ip = c["segments"]["to-scram"]["router_ip"]
     out, err = sess.run(
-        sess.nodes["scram"],
-        f"docker exec scram-gobgp-1 sh -c 'ping -6 -c 3 -W 2 {router_ip} 2>/dev/null "
-        f"|| timeout 5 gobgp global'", timeout=90)
-    check(f"gobgp container -> {router_ip}", "0% packet loss" in out or "AS:" in (out + err),
-          (out + err)[:600])
+        sess.nodes["scram"], "docker exec scram-gobgp-1 gobgp global", timeout=60)
+    check("gobgp container control plane up", "AS:" in (out + err), (out + err)[:300])
+    out, err = sess.run(
+        sess.nodes["router"], f"ping -6 -c 3 -W 2 {scram_ip}", timeout=60)
+    check(f"router-vm -> gobgp data addr {scram_ip} 0% loss",
+          "0% packet loss" in out, (out or err)[:400])
     out, err = sess.run(sess.nodes["scram"], "docker exec scram-gobgp-1 gobgp neigh", timeout=60)
     check(f"gobgp session to {router_ip} Established",
-          router_ip in out and "Established" in out, (out + err)[:600])
+          router_ip in out and "Establ" in out, (out + err)[:600])
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = Path.home() / "Documents/Code/Github/SCRAM/experiment/results/raw/e8" / \

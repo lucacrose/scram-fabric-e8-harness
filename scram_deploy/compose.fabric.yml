@@ -11,8 +11,37 @@
 # The external network (subnet + parent NIC) is created by setup_scram_vm.sh;
 # the address below must equal segments.to-scram.scram_ip in fabric.yaml
 # (tests/test_fabric_config.py enforces it).
+#
+# build.network=host: FABRIC management is IPv6-only, and docker build
+# containers sit on the IPv4-only docker0 bridge -> they have no route at all
+# ("Network is unreachable" to deb.debian.org:80). On the host network the
+# build reuses the VM's working v6 egress and its systemd-resolved stub.
 
 services:
+  django:
+    build: {network: host}
+  django-secondary:
+    build: {network: host}
+  postgres:
+    build: {network: host}
+  docs:
+    build: {network: host}
+  translator:
+    build: {network: host}
+  translator-secondary:
+    build: {network: host}
+  celery-worker:
+    build: {network: host}
+  celery-worker-secondary:
+    build: {network: host}
+  celery-beat:
+    build: {network: host}
+  celery-beat-secondary:
+    build: {network: host}
+  flower:
+    build: {network: host}
+  flower-secondary:
+    build: {network: host}
   gobgp:
     networks:
       default: {}

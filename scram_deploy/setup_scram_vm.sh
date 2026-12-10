@@ -8,18 +8,29 @@ source /opt/e8/e8_ifaces.env
 CFG=/opt/e8/config/fabric.yaml
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 >/dev/null
+apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 dnsmasq >/dev/null
 systemctl enable --now docker
 
-# The VM's resolv.conf points at the systemd-resolved stub (127.0.0.53), which
-# docker build containers cannot reach -> "Temporary failure resolving
-# deb.debian.org" mid-build. Give the daemon real resolvers (reachable from the
-# FABRIC management network) before any build runs.
-if [ ! -f /etc/docker/daemon.json ]; then
-  mkdir -p /etc/docker
-  printf '{\n  "dns": ["8.8.8.8", "1.1.1.1"]\n}\n' > /etc/docker/daemon.json
-  systemctl restart docker
-fi
+# Container DNS: the FABRIC management network filters 8.8.8.8/1.1.1.1 and only
+# serves the site's IPv6 resolvers (resolvectl shows them on the mgmt NIC), but
+# docker build containers live on the IPv4-only docker0 bridge. Proxy IPv4 :53
+# on 172.17.0.1 through dnsmasq, which forwards to the site resolvers over v6.
+# (Without this, builds die on "Temporary failure resolving deb.debian.org".)
+MGMT=$(ip -6 route show default | awk '{print $5; exit}')
+{
+  echo "bind-interfaces"
+  echo "listen-address=127.0.0.1,172.17.0.1"
+  for s in $(resolvectl dns "$MGMT" | tr ' ' '\n' | grep -E '^[0-9a-fA-F:.]+$'); do
+    echo "server=$s"
+  done
+} > /etc/dnsmasq.d/e8.conf
+systemctl restart dnsmasq
+printf '{\n  "dns": ["172.17.0.1"]\n}\n' > /etc/docker/daemon.json
+systemctl restart docker
+
+# Hard gate: container DNS must work before any image build depends on it.
+docker run --rm redis:8.6 getent hosts deb.debian.org >/dev/null
+echo "container DNS OK via dnsmasq(172.17.0.1)"
 
 # Data NIC: parent for the ipvlan, but the host itself holds no data address.
 nic=$(e8_iface to-scram)

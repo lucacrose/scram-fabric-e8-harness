@@ -1,0 +1,25 @@
+---
+# FABRIC overlay for scram-vm. Compose order (setup_scram_vm.sh):
+#   -f compose.yml -f compose.override.local.yml -f compose.fabric.yml
+# so the deployed stack is exactly the Pass 20 lab stack (project name `scram`,
+# network scram_default, container scram-gobgp-1) plus one change: gobgp also
+# joins `scram_data`, a pre-created ipvlan (mode l2) on the FABRIC data NIC, and
+# holds 2001:db8:ff::2 there for the iBGP session to router-vm.
+#
+# ipvlan mode l2 shares the parent's MAC: FABRIC L2Bridge never sees a foreign
+# MAC, which was the documented risk with macvlan.
+# The external network (subnet + parent NIC) is created by setup_scram_vm.sh;
+# the address below must equal segments.to-scram.scram_ip in fabric.yaml
+# (tests/test_fabric_config.py enforces it).
+
+services:
+  gobgp:
+    networks:
+      default: {}
+      scram_data:
+        ipv6_address: 2001:db8:ff::2
+
+networks:
+  scram_data:
+    external: true
+    name: scram_data

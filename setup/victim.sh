@@ -64,14 +64,18 @@ sleep 2
 systemctl is-active e8-victim
 
 # Hard gate: the banner and web ports must be held by victim.py, not sshd.
-# Bind can lag the restart slightly, so wait for it.
-for i in $(seq 1 10); do
-  if ip netns exec victim ss -ltn | grep -q ':22 ' \
-     && ip netns exec victim ss -ltn | grep -q ':80 '; then
-    break
-  fi
+# Bind can lag the restart, so wait for it. No `grep -q` here: with pipefail,
+# grep -q exiting early can SIGPIPE `ss` and turn a passing check into a
+# spurious failure. Capture once, match with case.
+ok=0
+for i in $(seq 1 15); do
+  lst=$(ip netns exec victim ss -ltn)
+  case "$lst" in
+    *":22 "*":80 "*|*":80 "*":22 "*) ok=1; break ;;
+  esac
   sleep 1
 done
-ip netns exec victim ss -ltn | grep -q ':22 '
-ip netns exec victim ss -ltn | grep -q ':80 '
+if [ "$ok" != 1 ]; then
+  echo "victim listeners missing in netns:"; ip netns exec victim ss -ltnp; exit 1
+fi
 echo "e8 victim setup done: netns victim, $nic ($addr), default-data via $gw"

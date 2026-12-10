@@ -7,7 +7,7 @@ router bgp {{LOCAL_AS}}
  bgp router-id {{ROUTER_ID}}
  no bgp ebgp-requires-policy
  neighbor {{SCRAM_IP}} remote-as {{LOCAL_AS}}
- description SCRAM-gobgp (iBGP, same AS as the rover lab)
+ neighbor {{SCRAM_IP}} description SCRAM-gobgp iBGP same AS as the rover lab
  timers advertise-interval {{ADVERTISE_INTERVAL}}
  address-family ipv6 unicast
   neighbor {{SCRAM_IP}} activate

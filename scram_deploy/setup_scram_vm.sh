@@ -66,6 +66,12 @@ tar -xzf /opt/e8/scram-app.tgz -C /opt/scram
 # The fabric overlay lives in the harness repo, not in the app tarball.
 cp /opt/e8/harness/scram_deploy/compose.fabric.yml /opt/scram/compose.fabric.yml
 
+# 10 GB root (project cap, R-5): reclaim buildkit cache before (re)building and
+# log free space so every attempt leaves disk evidence next to its outcome.
+docker builder prune -f >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
+echo "disk: $(df -h / | awk 'NR==2{print $4 " free of " $2}')"
+
 cd /opt/scram
 export CI_PROJECT_DIR=/opt/scram
 docker compose -f compose.yml -f compose.override.local.yml -f compose.fabric.yml \

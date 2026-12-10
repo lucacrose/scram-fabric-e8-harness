@@ -24,8 +24,11 @@ services:
     build: {network: host}
   postgres:
     build: {network: host}
+  # docs (mkdocs) is dev-only: never part of the E8 measurement path, and its
+  # image would not fit the 10 GB root disk allowed by the FABRIC project.
+  # A profile keeps it out of `up -d` without touching any app-side file.
   docs:
-    build: {network: host}
+    profiles: ["e8-off"]
   translator:
     build: {network: host}
   translator-secondary:

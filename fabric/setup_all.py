@@ -51,6 +51,9 @@ def prep_node(sess: E8Session, role: str, tarball: Path | None) -> None:
     user = node.get_username()
     sess.sudo(node, f"mkdir -p /opt/e8 /opt/e8/config && chown -R {user} /opt/e8")
     sess.upload_text(node, ifaces_env(sess, role), "/opt/e8/e8_ifaces.env")
+    # Belt and braces for files that reached the VM with CRLF from an earlier run.
+    sess.sudo(node, "sed -i 's/\\r$//' /opt/e8/e8_ifaces.env /opt/e8/config/fabric.yaml "
+                    "2>/dev/null || true")
     sess.upload(node, ROOT.parent / "SCRAM/experiment/config/fabric.yaml",
                 "/opt/e8/config/fabric.yaml", sudo=True)
     if role == "victim":

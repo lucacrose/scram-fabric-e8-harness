@@ -135,7 +135,10 @@ class E8Session:
                             f"mv -f {shlex.quote(target)} {shlex.quote(remote)}")
 
     def upload_text(self, node, text: str, remote: str, mode: str = "0644") -> None:
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
+        # newline="\n": on Windows the default text mode would write CRLF, and a
+        # sourced .env file with \r dies ("command not found") on the VM.
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                         encoding="utf-8", newline="\n") as tf:
             tf.write(text)
             tmp = Path(tf.name)
         try:

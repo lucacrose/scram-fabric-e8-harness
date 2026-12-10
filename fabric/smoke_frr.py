@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +32,17 @@ def kernel_state(sess: E8Session) -> str:
         "echo '### routes'; ip -6 route show table all | grep -vE '^(fe80|::1|local)'"
     )
     return out
+
+
+def section_body(text: str, name: str) -> str:
+    """Body of one kernel_state section, so header text can't fake a delta."""
+    parts = text.split(f"### {name}")
+    return parts[1].split("###")[0] if len(parts) > 1 else ""
+
+
+def state_grew(base: str, post: str) -> bool:
+    return any(section_body(post, s) != section_body(base, s)
+               for s in ("ipset", "mangle", "rules", "routes"))
 
 
 def main(argv=None) -> int:
@@ -66,7 +78,6 @@ def main(argv=None) -> int:
         if est.get("established"):
             break
         out, _ = sess.run(router, f'vtysh -c "show bgp summary"', timeout=60)
-        import time
         time.sleep(10)
     step("S1 iBGP Established (router <-> gobgp)", out, '"established":true' in out
          or "Established" in out)
@@ -110,7 +121,7 @@ def main(argv=None) -> int:
 
     post = kernel_state(sess)
     evidence["kernel_after_inject"] = post
-    grew = len(post) > len(base) or "mangle" in post.split("### rules")[0]
+    grew = state_grew(base, post)
     step("S3d kernel netfilter/PBR state appeared", post[:1500], grew)
 
     # S4: data plane - F-A from the attacker netns must now be 100% dropped,

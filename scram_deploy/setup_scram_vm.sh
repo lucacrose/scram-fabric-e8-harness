@@ -40,9 +40,22 @@ ip link set "$nic" up
 SCRAM_IP=$(python3 -c "import sys,yaml;print(yaml.safe_load(open('$CFG'))['segments']['to-scram']['scram_ip'])")
 SEG_NET=$(python3 -c "import sys,yaml;print(yaml.safe_load(open('$CFG'))['segments']['to-scram']['subnet'])")
 
-# Idempotent external network.
+# Idempotent external network. Note: requesting only a v6 subnet makes docker
+# auto-allocate the next free v4 pool -- scram_data stole 172.18.0.0/16, which
+# compose.override.local.yml declares for scram_default ("Pool overlaps"). Pin
+# our v4 side (unused elsewhere: bridge=172.17, scram_default=172.18) so the
+# compose pools stay free; recreate the network if it predates this fix.
+WANT_V4=172.20.0.0/16
+if docker network inspect scram_data >/dev/null 2>&1; then
+  cur=$(docker network inspect scram_data -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}')
+  case " $cur " in
+    *" $WANT_V4 "*) : ;;
+    *) docker network disconnect -f scram_data scram-gobgp-1 2>/dev/null || true
+       docker network rm scram_data ;;
+  esac
+fi
 docker network inspect scram_data >/dev/null 2>&1 || \
-  docker network create --driver ipvlan --ipv6 --subnet "$SEG_NET" \
+  docker network create --driver ipvlan --ipv6 --subnet "$SEG_NET" --subnet "$WANT_V4" \
     -o parent="$nic" -o mode=l2 scram_data
 
 # Deploy the app tree.

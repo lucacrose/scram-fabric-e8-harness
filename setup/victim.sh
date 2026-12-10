@@ -64,6 +64,14 @@ sleep 2
 systemctl is-active e8-victim
 
 # Hard gate: the banner and web ports must be held by victim.py, not sshd.
+# Bind can lag the restart slightly, so wait for it.
+for i in $(seq 1 10); do
+  if ip netns exec victim ss -ltn | grep -q ':22 ' \
+     && ip netns exec victim ss -ltn | grep -q ':80 '; then
+    break
+  fi
+  sleep 1
+done
 ip netns exec victim ss -ltn | grep -q ':22 '
 ip netns exec victim ss -ltn | grep -q ':80 '
 echo "e8 victim setup done: netns victim, $nic ($addr), default-data via $gw"

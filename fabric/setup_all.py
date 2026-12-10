@@ -38,9 +38,8 @@ def ifaces_env(sess: E8Session, role: str) -> str:
         net = i.get_network()
         if net is None:
             continue  # management interface, or unattached port
-        # topo.py names each L2 network after its segment, and fablib persists
-        # that association across sessions: the only reliable segment key.
-        lines.append(f"MAC_{net.get_name()}={i.get_mac()}")
+        # Shell-safe names: segment `to-scram` -> var MAC_to_scram.
+        lines.append(f"MAC_{net.get_name().replace('-', '_')}={i.get_mac()}")
     return "\n".join(lines) + "\n"
 
 

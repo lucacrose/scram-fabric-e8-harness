@@ -10,19 +10,25 @@ source setup/e8net.sh
 source /opt/e8/e8_ifaces.env
 CFG=/opt/e8/config/fabric.yaml
 
+# Segment names carry dashes: map them to underscore vars.
 eval "$(python3 - "$CFG" <<'PY'
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1]))
 for seg in cfg["nodes"]["clients"]["nics"]:
     s = cfg["segments"][seg]
-    print(f'GW_{seg}="{s["router_ip"]}"')
-    print(f'HOST_{seg}="{s["host_ip"]}"')
-    print(f'NETNS_{seg}="{s["netns"]}"')
+    v = seg.replace("-", "_")
+    print(f'GW_{v}="{s["router_ip"]}"')
+    print(f'HOST_{v}="{s["host_ip"]}"')
+    print(f'NETNS_{v}="{s["netns"]}"')
 PY
 )"
 
 for seg in $(python3 -c "import sys,yaml;print(' '.join(yaml.safe_load(open('$CFG'))['nodes']['clients']['nics']))"); do
-  eval "nic=\$(e8_iface $seg) ns=\$NETNS_$seg haddr=\$HOST_$seg gw=\$GW_$seg"
+  v="${seg//-/_}"
+  nic=$(e8_iface "$seg")
+  nsvar="NETNS_$v"; ns="${!nsvar}"
+  hvar="HOST_$v";   haddr="${!hvar}"
+  gvar="GW_$v";     gw="${!gvar}"
   ip netns add "$ns" 2>/dev/null || true
   # idempotent: the NIC may already sit in the namespace from a re-run
   if ! ip netns exec "$ns" ip link show "$nic" >/dev/null 2>&1; then

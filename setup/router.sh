@@ -22,17 +22,21 @@ sysctl -qw net.ipv6.conf.default.forwarding=1 >/dev/null
 CFG=/opt/e8/config/fabric.yaml
 
 # Address the four data interfaces from fabric.yaml (router_ip per segment).
+# Segment names carry dashes, which are illegal in shell variable names, so the
+# generated block uses underscores and the loop maps each segment to its var.
 eval "$(python3 - "$CFG" <<'PY'
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1]))
 for seg in cfg["nodes"]["router"]["nics"]:
     s = cfg["segments"][seg]
-    print(f'IP_{seg}="{s["router_ip"]}"')
+    v = seg.replace("-", "_")
+    print(f'IP_{v}="{s["router_ip"]}"')
 PY
 )"
 IFACES=""
 for seg in $(python3 -c "import sys,yaml;print(' '.join(yaml.safe_load(open('$CFG'))['nodes']['router']['nics']))"); do
-  eval "addr=\$IP_${seg}"
+  ipvar="IP_${seg//-/_}"
+  addr="${!ipvar}"
   nic=$(e8_iface "$seg")
   e8_iface_up6 "$nic" "$addr"
   IFACES="$IFACES $seg=$nic"

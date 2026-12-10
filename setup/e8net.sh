@@ -3,8 +3,9 @@
 # every reserved interface; this avoids depending on predictable NIC naming).
 # Usage after: source /opt/e8/e8_ifaces.env   (lines like MAC_to_attacker=aa:bb:..)
 e8_iface() {
-  local seg="$1" var="MAC_${1}" mac
-  mac="${!var:?no MAC_${seg} in e8_ifaces.env}"
+  local seg="$1" var mac
+  var="MAC_${1//-/_}"   # segment to-scram -> MAC_to_scram (no dashes in shell names)
+  mac="${!var:?no ${var} in e8_ifaces.env}"
   local ifname
   ifname=$(ip -o link | grep -i "$mac" | head -1 | awk -F': ' '{print $2}' | cut -d@ -f1)
   : "${ifname:?interface with MAC $mac not found}"

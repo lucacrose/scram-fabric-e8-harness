@@ -9,12 +9,17 @@ source /opt/e8/e8_ifaces.env
 export DEBIAN_FRONTEND=noninteractive
 # ipset/iptables are mandatory: FRR's zebra programs FlowSpec through them, and
 # the docs warn installation fails *silently* if they are missing.
-apt-get install -y -qq --no-install-recommends frr frr-priority ipset iptables nftables >/dev/null
+apt-get install -y -qq --no-install-recommends frr ipset iptables nftables >/dev/null
 
 # Only zebra + bgpd.
-sed -i -E 's/^frr=no/frr=yes/' /etc/frr/daemons
 sed -i -E 's/^(zebra|bgpd)=no/\1=yes/' /etc/frr/daemons
 grep -q '^zebra=yes' /etc/frr/daemons && grep -q '^bgpd=yes' /etc/frr/daemons
+# Ubuntu ships /etc/frr/debian.conf with frr="no" (legacy-frr guard); the unit
+# refuses to start until it says yes (frr-priority does this on Debian, and that
+# package is not in the 24.04 archive, so set it directly).
+if [ -f /etc/frr/debian.conf ]; then
+  sed -i -E 's/^frr=.*/frr=yes/' /etc/frr/debian.conf
+fi
 
 sysctl -qw net.ipv6.conf.all.forwarding=1 >/dev/null
 sysctl -qw net.ipv6.conf.default.forwarding=1 >/dev/null

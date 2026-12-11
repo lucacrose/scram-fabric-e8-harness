@@ -132,7 +132,7 @@ def _router_state_counts(sess: E8Session) -> dict:
             counts[f"rib_{fam}"] = len(parsed) if parsed else 0
         except (json.JSONDecodeError, TypeError):
             counts[f"rib_{fam}"] = -1
-    o, _ = sess.sudo(router, "nft list table inet e8_fs 2>/dev/null | grep -c ' counter drop' || true; "
+    o, _ = sess.sudo(router, "nft list table inet e8_fs 2>/dev/null | grep -c 'counter packets' || true; "
                              "ip -6 route show table all | grep blackhole || true")
     lines = o.splitlines()
     counts["nft_drop_rules"] = int(lines[0]) if lines and lines[0].strip().isdigit() else 0

@@ -242,7 +242,9 @@ def main(argv=None) -> int:
     ribs = rib_counts(sess)
     check("G5-F FlowSpec RIBs empty on both sides",
           ribs.get("router:ipv6-flowspec") == 0 and ribs.get("scram:ipv6-flowspec") == 0, ribs)
-    out, _ = sess.sudo(router, "nft list table inet e8_fs 2>/dev/null | grep -c ' counter drop' || true",
+    # nft renders counted rules as '... counter packets N bytes M drop', so a
+    # 'counter drop' grep would match nothing; count 'counter packets' instead.
+    out, _ = sess.sudo(router, "nft list table inet e8_fs 2>/dev/null | grep -c 'counter packets' || true",
                        timeout=60)
     check("G5-F 0 nft drop rules after DELETE", (out or "").strip() == "0", out)
     b = burst(sess, fa)

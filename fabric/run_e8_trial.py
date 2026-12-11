@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import shlex
 import sys
 import time
@@ -144,15 +145,24 @@ def sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def chrony(sess: E8Session, tag: str, out_dir: Path) -> dict:
-    off = {}
+def chrony(sess: E8Session, tag: str, out_dir: Path) -> dict[str, float]:
+    """Raw chronyc tracking per VM + parsed signed offset (seconds, + = slow).
+
+    A VM reading NTP as t reports local clock t - offset, so a timestamp x on
+    VM A corresponds to x + (offA - offB) on VM B's clock."""
+    offs = {}
     for role, node in sess.nodes.items():
         o, _ = sess.run(node, "chronyc tracking 2>/dev/null | head -8", timeout=30)
         (out_dir / f"chrony_{role}_{tag}.txt").write_text(o, encoding="utf-8")
-        for ln in o.splitlines():
-            if "System time" in ln:
-                off[role] = ln.strip()
-    return off
+        m = re.search(r"System time\s*:\s*([\d.]+) seconds (slow|fast)", o)
+        if m:
+            offs[role] = float(m.group(1)) * (1 if m.group(2) == "slow" else -1)
+    return offs
+
+
+def worst_pair_ms(offs: dict[str, float]) -> float:
+    ks = list(offs)
+    return max((abs(offs[a] - offs[b]) for a in ks for b in ks), default=0.0) * 1000.0
 
 
 def router_snapshot(sess: E8Session, tag: str, out_dir: Path) -> None:
@@ -162,13 +172,15 @@ def router_snapshot(sess: E8Session, tag: str, out_dir: Path) -> None:
         "/usr/local/bin/gobgp global rib -a ipv6",
         "/usr/local/bin/gobgp global rib -a ipv6-flowspec",
         "nft list table inet e8_fs 2>/dev/null || true",
-        "nft list ruleset | grep -c ' counter drop' || true",
+        "nft list ruleset | grep -c 'counter packets' || true",
         "ip -6 route show table all | grep blackhole || true",
         "ip -6 route show | grep -v fe80 || true",
     ]
     parts = []
     for c in cmds:
-        o, e = sess.run(sess.nodes["router"], c, timeout=60)
+        # nft and iproute2 need root; fablib's plain exec is the unprivileged
+        # node user, so route every snapshot command through sudo.
+        o, e = sess.sudo(sess.nodes["router"], c, timeout=60)
         parts.append(f"### {c}\n{o}{e}")
     (out_dir / "router_snapshots" / f"{tag}.txt").write_text(
         f"# taken at workstation {utc()}\n" + "\n".join(parts), encoding="utf-8")
@@ -228,9 +240,9 @@ def crossing(rows: list[dict], ref_ns: int, direction: str) -> dict | None:
             "first_ok_ns": oks[0]["slot_ns"]}
 
 
-def api_reachable(sess: E8Session, base: str) -> bool:
-    """401 (needs auth) or 200 both mean the TCP path is open from clients-vm."""
-    o, _ = sess.run(sess.nodes["clients"],
+def api_reachable(sess: E8Session, base: str, node: str = "clients") -> bool:
+    """401 (needs auth) or 200 both mean the TCP path is open from that node."""
+    o, _ = sess.run(sess.nodes[node],
                     f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' {base}/api/v1/entries/",
                     timeout=30)
     code = (o or "").strip()
@@ -276,33 +288,17 @@ def main(argv=None) -> int:
         log("PRE-TRIAL RESET FAILED - trial not started")
         return 2
 
-    chrony(sess, "before", out_dir)
+    chrony_before = chrony(sess, "before", out_dir)
     router_snapshot(sess, "t_pre", out_dir)
 
-    # 2. captures, then probe runners on clients-vm, then the actor
-    start_capture(sess, tid, remote_dir)
-    clients = sess.nodes["clients"]
-    sess.upload_text(clients, PROBE_SRC, f"{remote_dir}/probe.py")
-    sess.upload_text(clients, ACTOR_SRC, f"{remote_dir}/actor.py")
-
-    flows = c["flows"]
-    connect_only = set(c["probe"].get("connect_only", ["F-A"]))
-    hz = 1000.0 / c["probe"]["interval_ms"]
-    probe_started = time.time()
-    for name, f in flows.items():
-        extra = ""
-        if name not in connect_only:
-            # keep CR/LF as literal \r \n so the nested ssh command stays one line;
-            # probe.py decodes them back with unicode_escape.
-            esc = lambda s: (s.replace("\\", "\\\\").replace("\r", "\\r")
-                             .replace("\n", "\\n"))
-            extra = f" {shlex.quote(esc(f.get('request', 'GET / HTTP/1.0\\r\\n\\r\\n')))}" \
-                    f" {shlex.quote(f.get('expect', ''))}"
-        sess.sudo(clients,
-                  f"ip netns exec {f['netns']} nohup python3 {remote_dir}/probe.py "
-                  f"{f['dst']} {f['dport']} {hz} {window} {remote_dir}/probe_{name}.jsonl"
-                  f"{extra} >/dev/null 2>&1 &")
-
+    # 2. resolve the actor host/base BEFORE launching anything so no curl probe
+    #    delay skews the actor's sleep schedule relative to the probe grid.
+    #    Management addressing is an IPv6 literal (bracketed URL); e8-api6.service
+    #    (socat v6 :8100 -> v4 :8000) is the v6 front because docker's [::]:8000
+    #    publish does not accept connections on this daemon. FABRIC blocks
+    #    VM-to-VM management traffic and the data-plane front proved unreachable
+    #    from clients-vm (ledger 2026-12-11), so the scram-local fallback is the
+    #    expected path; chrony keeps the two clocks ~0.1 ms apart.
     actions = []
     if args.condition != "none":
         cond = c["conditions"][args.condition]
@@ -316,15 +312,24 @@ def main(argv=None) -> int:
         actions.append({"op": "post", "delay_s": post_at, "payload": payload})
         actions.append({"op": "delete", "delay_s": del_at})  # path resolved by the actor
 
-    # Management addressing is an IPv6 literal, so the URL needs brackets;
-    # e8-api6.service (socat v6 :8100 -> v4 :8000) is the real v6 front because
-    # docker's [::]:8000 publish does not take connections on this daemon.
-    base = f"http://[{sess.nodes['scram'].get_management_ip()}]:8100"
-    actor_host, actor_events_file = "clients", f"{remote_dir}/actor.jsonl"
+    actor_host, actor_events_file, base = "clients", f"{remote_dir}/actor.jsonl", \
+        f"http://[{sess.nodes['scram'].get_management_ip()}]:8100"
     if actions and not api_reachable(sess, base):
-        log("SCRAM API not reachable from clients-vm; actor falls back to scram-vm")
         sess.upload_text(sess.nodes["scram"], ACTOR_SRC, f"{remote_dir}/actor.py")
-        actor_host = "scram"
+        actor_host, base = "scram", "http://127.0.0.1:8000"
+        if not api_reachable(sess, base, node="scram"):
+            log("SCRAM API unreachable from clients-vm AND scram-vm - trial not started")
+            return 2
+        log("actor on scram-vm (API 127.0.0.1:8000); anchors corrected via chrony offsets")
+
+    # 3. captures, then the actor, then probe runners (actor first: its sleeps
+    #    start closest to the window origin; probes stagger <2 s, absorbed by
+    #    event-based anchors).
+    start_capture(sess, tid, remote_dir)
+    clients = sess.nodes["clients"]
+    sess.upload_text(clients, PROBE_SRC, f"{remote_dir}/probe.py")
+    sess.upload_text(clients, ACTOR_SRC, f"{remote_dir}/actor.py")
+
     actor_started = time.time()
     if actions:
         stdin_json = json.dumps(
@@ -335,6 +340,26 @@ def main(argv=None) -> int:
                  f"printf %s {shlex.quote(stdin_json)} | "
                  f"nohup python3 {remote_dir}/actor.py > {actor_events_file} "
                  f"2>{remote_dir}/actor.err &", timeout=30)
+
+    flows = c["flows"]
+    connect_only = set(c["probe"].get("connect_only", ["F-A"]))
+    hz = 1000.0 / c["probe"]["interval_ms"]
+    probe_started = time.time()
+    launches = []
+    for name, f in flows.items():
+        extra = ""
+        if name not in connect_only:
+            # keep CR/LF as literal \r \n so the nested ssh command stays one line;
+            # probe.py decodes them back with unicode_escape.
+            esc = lambda s: (s.replace("\\", "\\\\").replace("\r", "\\r")
+                             .replace("\n", "\\n"))
+            extra = f" {shlex.quote(esc(f.get('request', 'GET / HTTP/1.0\\r\\n\\r\\n')))}" \
+                    f" {shlex.quote(f.get('expect', ''))}"
+        launches.append(
+            f"ip netns exec {f['netns']} nohup python3 {remote_dir}/probe.py "
+            f"{f['dst']} {f['dport']} {hz} {window} {remote_dir}/probe_{name}.jsonl"
+            f"{extra} >/dev/null 2>&1 &")
+    sess.sudo(clients, " ".join(launches))
 
     # 3. scheduled router snapshots (workstation timers; evidence, not clock)
     try:
@@ -367,7 +392,7 @@ def main(argv=None) -> int:
                 sess.download(sess.nodes[role], f"{remote_dir}/{fn}", out_dir / "pcap" / fn)
             except Exception as exc:
                 log(f"pcap download {role}/{fn}: {exc}")
-    chrony(sess, "after", out_dir)
+    chrony_after = chrony(sess, "after", out_dir)
 
     # clean the token-bearing process dir off the VMs
     for role in ("victim", "clients", "router"):
@@ -391,9 +416,18 @@ def main(argv=None) -> int:
     if first_slot is None:
         log("no probe rows at all - trial rejected")
         return 1
-    # anchor the actor events to the probe grid when the clocks differ (scram actor)
-    if post_ev and actor_host == "clients":
-        post_ns, del_ns = post_ev["t_sent_ns"], del_ev["t_sent_ns"] if del_ev else None
+    # Anchor windows on the actor's RECORDED event times, corrected onto the
+    # probe clock (VMs are chrony-linked; offsets are ~0.1 ms, far under the
+    # 2 ms budget). Nominal offsets are only a last-resort fallback.
+    offs = {r: (chrony_before.get(r, 0.0) + chrony_after.get(r, 0.0)) / 2
+            for r in set(chrony_before) | set(chrony_after)}
+    spread_ms = max(worst_pair_ms(chrony_before), worst_pair_ms(chrony_after))
+    corr_ns = 0
+    if actor_host != "clients":
+        corr_ns = round((offs.get(actor_host, 0.0) - offs.get("clients", 0.0)) * 1e9)
+    if post_ev:
+        post_ns = post_ev["t_sent_ns"] + corr_ns
+        del_ns = del_ev["t_sent_ns"] + corr_ns if del_ev else None
     else:
         post_ns = first_slot + int(post_at * 1e9)
         del_ns = first_slot + int(del_at * 1e9)
@@ -435,12 +469,13 @@ def main(argv=None) -> int:
             verdict["accepted"] = False
             verdict["problems"].append("no clean drop/restore crossing in F-A probes")
         else:
-            hi = (cd["first_fail_ns"] - post_ns) / 1e6
-            lo = max(0.0, ((cd["last_ok_ns"] or post_ns) - post_ns) / 1e6)
+            pad = spread_ms  # honest cross-clock uncertainty on the anchor
+            hi = (cd["first_fail_ns"] - post_ns) / 1e6 + pad
+            lo = max(0.0, ((cd["last_ok_ns"] or post_ns) - post_ns) / 1e6 - pad)
             verdict["M3_ms_interval"] = [round(lo, 1), round(hi, 1)]
             verdict["M4_ms_interval"] = [
-                round(max(0.0, ((cr["last_fail_ns"] or del_ns) - del_ns) / 1e6), 1),
-                round((cr["first_ok_ns"] - del_ns) / 1e6, 1)]
+                round(max(0.0, ((cr["last_fail_ns"] or del_ns) - del_ns) / 1e6 - pad), 1),
+                round((cr["first_ok_ns"] - del_ns) / 1e6 + pad, 1)]
         if args.condition == "flowspec":
             for flow in ("F-B", "F-C"):
                 r = verdict["per_flow"][flow]["during"]["rate"]
@@ -452,6 +487,10 @@ def main(argv=None) -> int:
     if not verdict["post_reset_ok"]:
         verdict["accepted"] = False
         verdict["problems"].append("post-trial reset failed")
+    if spread_ms > c["clock"]["max_offset_ms"]:
+        verdict["accepted"] = False
+        verdict["problems"].append(f"clock spread {spread_ms:.2f} ms exceeds "
+                                   f"{c['clock']['max_offset_ms']} ms budget")
 
     manifest = {
         "trial_id": tid, "purpose": args.purpose, "condition": args.condition,
@@ -471,6 +510,9 @@ def main(argv=None) -> int:
         "clock": {"protocol": "clients-vm single clock (probes+actor)"
                             if actor_host == "clients"
                             else "probes clients-vm, actor scram-vm (chrony-linked)",
+                  "offsets_s": offs, "worst_pair_spread_ms": round(spread_ms, 4),
+                  "max_offset_ms": c["clock"]["max_offset_ms"],
+                  "actor_to_probe_corr_ns": corr_ns,
                   "jitter_gap_s": round(jitter, 3)},
         "window_s": window, "post_at_s": post_at, "release_at_s": del_at,
     }

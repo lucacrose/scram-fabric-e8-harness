@@ -76,20 +76,18 @@ sleep 2
 systemctl is-active e8-victim
 
 # Hard gate: the banner and web ports must be held by victim.py, not sshd.
-# Bind can lag the restart, so wait for it. No `grep -q` here: with pipefail,
-# grep -q exiting early can SIGPIPE `ss` and turn a passing check into a
-# spurious failure. Capture once, match with case. Self-heal restarts (the
-# lingering-bind race can also come from sockets we cannot see from here).
+# Bind can lag the restart by a couple of seconds, so wait. No `grep -q` here:
+# with pipefail, grep -q exiting early can SIGPIPE `ss` and turn a passing
+# check into a spurious failure. Capture once, match with case. Do NOT
+# self-heal-restart inside this loop: (found live) each extra restart killed a
+# freshly-bound victim.py and the retry then raced the just-created sockets,
+# so the loop manufactured the very failure it was trying to fix.
 ok=0
-for i in $(seq 1 40); do
+for i in $(seq 1 30); do
   lst=$(ip netns exec victim ss -ltn)
   case "$lst" in
     *":22 "*":80 "*|*":80 "*":22 "*) ok=1; break ;;
   esac
-  if [ $((i % 12)) -eq 0 ]; then
-    pkill -f '/opt/e8/victim/victim.py' 2>/dev/null || true; sleep 1
-    systemctl restart e8-victim
-  fi
   sleep 1
 done
 if [ "$ok" != 1 ]; then

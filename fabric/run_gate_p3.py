@@ -134,11 +134,14 @@ def rtt(sess: E8Session, node: str, dst: str, netns: str = "", inner: str = "",
 
 G8_COUNT_SRC = r"""#!/usr/bin/env bash
 # Count SYNs seen in the gate P3 capture. Kept as an uploaded file because the
-# filter's [ ] & characters die in nested ssh quoting.
+# filter's [ ] & characters die in nested ssh quoting. Note: inside bash DOUBLE
+# quotes "\&" stays a literal backslash-amp and makes an invalid BPF filter
+# (that produced syns=0 on 2026-12-11), so the tcpdump filter is single-quoted
+# with variables spliced in.
 set -u
 pcap="$1" port="$2" dst="$3"
 total=$(tcpdump -r "$pcap" -nn 2>/dev/null | grep -c "\[S\]")
-syns=$(tcpdump -r "$pcap" -nn "tcp[tcpflags] \& tcp-syn != 0 and dst host $dst and dst port $port" 2>/dev/null | grep -c .)
+syns=$(tcpdump -r "$pcap" -nn 'tcp[tcpflags] & tcp-syn != 0' 2>/dev/null | grep -cE "dport $port")
 captured=$(grep -oE '[0-9]+ packets captured' "$4" | head -1 | grep -oE '[0-9]+')
 echo "total_S_flag_lines=$total syn_filter_lines=$syns captured=$captured"
 """
@@ -192,9 +195,12 @@ def g7_g8(sess: E8Session, out_dir: Path) -> dict:
             k, v = tok.split("=", 1)
             if v.isdigit():
                 counts[k] = int(v)
-    syn_n = counts.get("syn_filter_lines", -1)
+    # primary: pure-[S] text lines (the capture filter already restricts to
+    # victim traffic; SYN-ACK replies render as [S.] and do not match);
+    # the BPF-filter count is the cross-check.
+    syn_n = counts.get("total_S_flag_lines", -1)
     if syn_n < 0:
-        syn_n = counts.get("total_S_flag_lines", 0)
+        syn_n = counts.get("syn_filter_lines", 0)
     g8err = (out_dir / "g8.err").read_text(encoding="utf-8")
     m = re.search(r"(\d+) packets? dropped by kernel", g8err)
     dropped_by_kernel = int(m.group(1)) if m else -1

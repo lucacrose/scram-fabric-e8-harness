@@ -63,8 +63,11 @@ systemctl enable e8-victim
 # a bind-once server would then lose :80 to EADDRINUSE forever, so pre-kill
 # every previous victim.py and wait for the ports to actually free.
 pkill -f '/opt/e8/victim/victim.py' 2>/dev/null || true
-for i in $(seq 1 10); do
-  busy=$(ip netns exec victim ss -ltn 2>/dev/null | grep -cE ':22 |:80 |:8080 ' || true)
+for i in $(seq 1 60); do
+  # count listeners AND TIME_WAIT sockets on the served ports: victim.py's web
+  # listener lacks SO_REUSEADDR, so a restart inside the 60s TIME_WAIT window
+  # loses :80 to EADDRINUSE (hit live after smoke HTTP probes).
+  busy=$(ip netns exec victim ss -tan 2>/dev/null | grep -cE ':22 |:80 |:8080 ' || true)
   [ "${busy:-0}" -eq 0 ] && break
   sleep 1
 done
@@ -75,15 +78,15 @@ systemctl is-active e8-victim
 # Hard gate: the banner and web ports must be held by victim.py, not sshd.
 # Bind can lag the restart, so wait for it. No `grep -q` here: with pipefail,
 # grep -q exiting early can SIGPIPE `ss` and turn a passing check into a
-# spurious failure. Capture once, match with case. One self-heal restart in
-# case the fresh process still raced a lingering old bind.
+# spurious failure. Capture once, match with case. Self-heal restarts (the
+# lingering-bind race can also come from sockets we cannot see from here).
 ok=0
-for i in $(seq 1 15); do
+for i in $(seq 1 40); do
   lst=$(ip netns exec victim ss -ltn)
   case "$lst" in
     *":22 "*":80 "*|*":80 "*":22 "*) ok=1; break ;;
   esac
-  if [ "$i" = 8 ]; then
+  if [ $((i % 12)) -eq 0 ]; then
     pkill -f '/opt/e8/victim/victim.py' 2>/dev/null || true; sleep 1
     systemctl restart e8-victim
   fi

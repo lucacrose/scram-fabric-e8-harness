@@ -1,8 +1,9 @@
 """P2: E8 reset that asserts a clean state instead of assuming it.
 
 FABRIC twin of `experiment/harness/reset.py` (P7): same order and same
-three-views-must-agree contract, with the lab's pe1/GoBGP-docker transport
-replaced by vtysh over fablib and gobgp via `docker exec` on scram-vm.
+three-views-must-agree contract. router_kind linux-nft (ledger R-15): the
+router view is router-vm gobgpd RIB + the e8-enforce agent's kernel state
+(nft table inet e8_fs, blackhole routes), not vtysh.
 
     python reset_frr.py [--slice scram-e8-a] [--reason between-trials]
 
@@ -95,45 +96,50 @@ def _gobgp_counts(sess: E8Session) -> dict:
     # gobgp family names: ipv6 (unicast), ipv6-flowspec, ipv4-flowspec.
     for fam in ("ipv6", "ipv6-flowspec", "ipv4-flowspec"):
         o, e = sess.run(sess.nodes["scram"],
-                        f"docker exec scram-gobgp-1 gobgp -j rib -a {fam}", timeout=60)
+                        f"docker exec scram-gobgp-1 gobgp -j global rib -a {fam}", timeout=60)
         try:
-            out[fam] = len(json.loads(o)) if o.strip() not in ("", "null") else 0
-        except json.JSONDecodeError:
+            parsed = json.loads(o) if o.strip() not in ("", "null") else None
+            out[fam] = len(parsed) if parsed else 0
+        except (json.JSONDecodeError, TypeError):
             out[fam] = -1  # unparseable -> count as dirty
     return out
 
 
 def gobgp_sweep(sess: E8Session) -> dict:
-    """Withdraw anything still in the global RIB, via gobgp CLI (idempotent)."""
+    """Withdraw anything still in the global RIB (scram side and router side),
+    idempotent `del all` per family."""
     withdrawn = []
     for fam in ("ipv6", "ipv6-flowspec", "ipv4-flowspec"):
-        o, _ = sess.run(sess.nodes["scram"],
-                        f"docker exec scram-gobgp-1 gobgp -j rib -a {fam}", timeout=60)
-        try:
-            paths = json.loads(o) if o.strip() not in ("", "null") else []
-        except json.JSONDecodeError:
-            paths = []
-        for p in paths:
-            pfx = p.get("nlri", {}).get("prefix") or json.dumps(p.get("nlri"))
-            sess.run(sess.nodes["scram"],
-                     f'docker exec scram-gobgp-1 gobgp rib -a {fam} del "{pfx}"', timeout=60)
-            withdrawn.append({"family": fam, "nlri": pfx})
+        sess.run(sess.nodes["scram"],
+                 f"docker exec scram-gobgp-1 gobgp global rib -a {fam} del all", timeout=60)
+        withdrawn.append({"family": fam, "side": "scram"})
+        sess.run(sess.nodes["router"],
+                 f"/usr/local/bin/gobgp global rib -a {fam} del all", timeout=60)
+        withdrawn.append({"family": fam, "side": "router"})
+    time.sleep(2)  # let the e8-enforce agent converge on the withdrawals
     return {"withdrawn": withdrawn}
 
 
-def _frr_counts(sess: E8Session) -> dict:
+def _router_state_counts(sess: E8Session) -> dict:
+    """linux-nft router view: router gobgpd RIB + e8-enforce kernel state.
+    Clean == RIBs empty, zero nft drop rules, ONLY the rtbh_next_hop blackhole."""
     router = sess.nodes["router"]
-    o, _ = sess.run(router, 'vtysh -c "show bgp ipv6 unicast summary"', timeout=60)
-    m = re.search(r"RIB entries\s+(\d+)", o)
-    uc = int(m.group(1)) if m else -1
-    o2, _ = sess.run(router, 'vtysh -c "show bgp ipv6 flowspec"', timeout=60)
-    fs = 0 if "No Flow" in o2 or not o2.strip() else o2.lower().count("destination")
-    o3, _ = sess.sudo(router, "ipset list -n | grep -c . || true; "
-                              "iptables-save -t mangle | grep -c '^-A' || true")
-    lines = [x for x in o3.splitlines() if x.strip().isdigit()]
-    return {"bgp_ipv6_unicast": uc, "bgp_ipv6_flowspec": fs,
-            "ipsets": int(lines[0]) if lines else 0,
-            "mangle_rules": int(lines[1]) if len(lines) > 1 else 0}
+    counts = {}
+    for fam in ("ipv6", "ipv6-flowspec"):
+        o, _ = sess.run(router, f"/usr/local/bin/gobgp -j global rib -a {fam}", timeout=60)
+        try:
+            parsed = json.loads(o) if o.strip() not in ("", "null") else None
+            counts[f"rib_{fam}"] = len(parsed) if parsed else 0
+        except (json.JSONDecodeError, TypeError):
+            counts[f"rib_{fam}"] = -1
+    o, _ = sess.sudo(router, "nft list table inet e8_fs 2>/dev/null | grep -c ' counter drop' || true; "
+                             "ip -6 route show table all | grep blackhole || true")
+    lines = o.splitlines()
+    counts["nft_drop_rules"] = int(lines[0]) if lines and lines[0].strip().isdigit() else 0
+    extra_bh = [l for l in lines[1:] if l.strip() and not l.startswith(f"blackhole {cfg()['bgp']['rtbh_next_hop']} ")]
+    counts["blackholes_unexpected"] = len(extra_bh)
+    counts["blackhole_evidence"] = "\n".join(lines[1:])[:300]
+    return counts
 
 
 def assert_bgp(sess: E8Session) -> dict:
@@ -147,17 +153,23 @@ def assert_bgp(sess: E8Session) -> dict:
 
 def assert_reachability(sess: E8Session) -> dict:
     c = cfg()
-    victim = c["segments"]["to-victim"]["host_ip"]
     bad, per_flow = [], {}
     for name, f in c["flows"].items():
         ns = f["netns"]
-        tool = (f"timeout 10 hping36 -S -p {f['dport']} -c 3 {victim}"
-                if f.get("proto") == "tcp" else
-                f"ping -6 -c 3 -W 2 {victim}")
-        out, err = sess.run(sess.nodes["clients"],
-                            f"ip netns exec {ns} {tool}", timeout=60)
-        got = ("0 packets received" not in out) and ("100.0% packet loss" not in out) \
-            and ("0% packet loss" in out or "min/avg/max" in out)
+        if f.get("proto") == "tcp":
+            # Ubuntu 24.04 hping3 has no IPv6 and FABRIC has no hping36:
+            # a plain python connect IS the reachability probe (ledger R-15).
+            py = ("import socket;ok=0\nfor i in range(3):\n"
+                  f"    try:\n        s=socket.create_connection(('{f['dst']}',{f['dport']}),3);"
+                  "        s.close(); ok+=1\n    except OSError: pass\nprint('successes:', ok)")
+            out, err = sess.run(sess.nodes["clients"],
+                                f'ip netns exec {ns} python3 -c "{py}"', timeout=60)
+            m = re.search(r"successes: (\d+)", out + err)
+            got = bool(m) and int(m.group(1)) == 3
+        else:
+            out, err = sess.run(sess.nodes["clients"],
+                                f"ip netns exec {ns} ping -6 -c 3 -W 2 {f['dst']}", timeout=60)
+            got = "0% packet loss" in out
         per_flow[name] = {"ok": got, "evidence": (out or err)[-300:]}
         if not got:
             bad.append(name)
@@ -180,11 +192,13 @@ def main(argv=None) -> int:
     steps.append({"step": "django_clear", "deleted": django_clear(sess)})
     steps.append({"step": "gobgp_sweep", **gobgp_sweep(sess)})
 
-    counts = _frr_counts(sess)
+    counts = _router_state_counts(sess)
     g = _gobgp_counts(sess)
     empty = {**{f"gobgp_{k}": v for k, v in g.items()},
-             "frr_ipv6_unicast": counts["bgp_ipv6_unicast"],
-             "frr_ipv6_flowspec": counts["bgp_ipv6_flowspec"]}
+             "router_rib_ipv6": counts["rib_ipv6"],
+             "router_rib_ipv6-flowspec": counts["rib_ipv6-flowspec"],
+             "nft_drop_rules": counts["nft_drop_rules"],
+             "blackholes_unexpected": counts["blackholes_unexpected"]}
     for k, v in empty.items():
         if v != 0:
             problems.append(f"{k} is {v}, expected 0")

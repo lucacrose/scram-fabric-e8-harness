@@ -156,13 +156,14 @@ def chrony(sess: E8Session, tag: str, out_dir: Path) -> dict:
 
 
 def router_snapshot(sess: E8Session, tag: str, out_dir: Path) -> None:
+    # linux-nft router_kind (ledger R-15): gobgpd RIBs + agent kernel state.
     cmds = [
-        'vtysh -c "show bgp summary"',
-        'vtysh -c "show bgp ipv6 unicast"',
-        'vtysh -c "show bgp ipv6 flowspec"',
-        "ipset list",
-        "iptables-save -t mangle",
-        "ip -6 rule show",
+        "/usr/local/bin/gobgp neighbor",
+        "/usr/local/bin/gobgp global rib -a ipv6",
+        "/usr/local/bin/gobgp global rib -a ipv6-flowspec",
+        "nft list table inet e8_fs 2>/dev/null || true",
+        "nft list ruleset | grep -c ' counter drop' || true",
+        "ip -6 route show table all | grep blackhole || true",
         "ip -6 route show | grep -v fe80 || true",
     ]
     parts = []

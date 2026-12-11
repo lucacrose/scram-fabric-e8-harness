@@ -59,6 +59,15 @@ systemctl daemon-reload
 systemctl enable e8-victim
 # enable --now is a no-op when the (old, host-netns) instance is still active;
 # restart unconditionally so the new ExecStart (ip netns exec) actually runs.
+# systemd kills the `ip netns exec` wrapper, and the inner python lags it:
+# a bind-once server would then lose :80 to EADDRINUSE forever, so pre-kill
+# every previous victim.py and wait for the ports to actually free.
+pkill -f '/opt/e8/victim/victim.py' 2>/dev/null || true
+for i in $(seq 1 10); do
+  busy=$(ip netns exec victim ss -ltn 2>/dev/null | grep -cE ':22 |:80 |:8080 ' || true)
+  [ "${busy:-0}" -eq 0 ] && break
+  sleep 1
+done
 systemctl restart e8-victim
 sleep 2
 systemctl is-active e8-victim
@@ -66,13 +75,18 @@ systemctl is-active e8-victim
 # Hard gate: the banner and web ports must be held by victim.py, not sshd.
 # Bind can lag the restart, so wait for it. No `grep -q` here: with pipefail,
 # grep -q exiting early can SIGPIPE `ss` and turn a passing check into a
-# spurious failure. Capture once, match with case.
+# spurious failure. Capture once, match with case. One self-heal restart in
+# case the fresh process still raced a lingering old bind.
 ok=0
 for i in $(seq 1 15); do
   lst=$(ip netns exec victim ss -ltn)
   case "$lst" in
     *":22 "*":80 "*|*":80 "*":22 "*) ok=1; break ;;
   esac
+  if [ "$i" = 8 ]; then
+    pkill -f '/opt/e8/victim/victim.py' 2>/dev/null || true; sleep 1
+    systemctl restart e8-victim
+  fi
   sleep 1
 done
 if [ "$ok" != 1 ]; then

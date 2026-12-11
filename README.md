@@ -56,7 +56,10 @@ Without `VM.NoLimit*` project tags, FABRIC caps VMs at **2 cores, 10 GB RAM,
 10 GB disk**, and only shared NICs (`NIC_Basic`) are allowed - SmartNICs are
 rejected by PDP. `topo.py` asserts these before submitting.
 
-`Slice.Multisite` is also absent from this project: Topo-B (scram-vm at UTAH,
+`Slice.Multisite` is absent from the auto-granted "Service - FABRIC Ceph"
+project, which is where fablib lands by default: Topo-B (scram-vm at UTAH,
 router/clients/victim at STAR) validates locally but `create_slice` is rejected
-by PDP ("lacking Slice.Multisite tag"). E8-B therefore requires a project tag
-request through FABRIC support before it can be reserved.
+by PDP ("lacking Slice.Multisite tag"). Fix: reserve under a project that holds
+the tag - `fabric.yaml::fabric_project_id` pins the project uuid and `e8lib.fab()`
+refreshes the credmgr token scoped to it (the orchestrator derives the slice's
+project from the id_token claims only).

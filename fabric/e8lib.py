@@ -69,7 +69,12 @@ def local_secrets() -> dict:
 def fab():
     from fabrictestbed_extensions.fablib.fablib import FablibManager
 
-    return FablibManager(fabric_rc=FABRIC_RC, log_level="WARNING")
+    # project_id scopes the credmgr token refresh to one FABRIC project; the
+    # orchestrator derives the slice's project from the id_token claims, so
+    # this is the only way to pick it (see fabric.yaml note).
+    pid = cfg().get("fabric_project_id")
+    kwargs = {"project_id": pid} if pid else {}
+    return FablibManager(fabric_rc=FABRIC_RC, log_level="WARNING", **kwargs)
 
 
 def utc() -> str:

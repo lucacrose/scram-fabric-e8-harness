@@ -55,3 +55,8 @@ patch; `e8lib.py` applies both before importing fablib.
 Without `VM.NoLimit*` project tags, FABRIC caps VMs at **2 cores, 10 GB RAM,
 10 GB disk**, and only shared NICs (`NIC_Basic`) are allowed - SmartNICs are
 rejected by PDP. `topo.py` asserts these before submitting.
+
+`Slice.Multisite` is also absent from this project: Topo-B (scram-vm at UTAH,
+router/clients/victim at STAR) validates locally but `create_slice` is rejected
+by PDP ("lacking Slice.Multisite tag"). E8-B therefore requires a project tag
+request through FABRIC support before it can be reserved.

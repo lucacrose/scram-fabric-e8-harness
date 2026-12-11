@@ -108,15 +108,40 @@ def mini_cycle(sess: E8Session) -> dict:
     return res
 
 
-def rtt(sess: E8Session, node: str, dst: str, n: int = 20) -> dict:
-    o, e = sess.run(sess.nodes[node],
-                    f"ping -6 -c {n} -i 0.2 {shlex.quote(dst)} 2>&1 | tail -3", timeout=90)
+def rtt(sess: E8Session, node: str, dst: str, netns: str = "", inner: str = "",
+        n: int = 20) -> dict:
+    """ICMP RTT from the place that actually owns a data-plane source address:
+    host main netns (router), a named netns (clients attacker), or a container's
+    netns via nsenter (scram's gobgp container owns 2001:db8:ff::2)."""
+    if inner:
+        pid, _ = sess.run(sess.nodes[node], f"docker inspect -f '{{{{.State.Pid}}}}' {inner}",
+                          timeout=30)
+        pre = f"nsenter -n -t {pid.strip()} "
+    elif netns:
+        pre = f"ip netns exec {netns} "
+    else:
+        pre = ""
+    o, e = sess.sudo(sess.nodes[node],
+                     f"{pre}ping -6 -c {n} -i 0.2 {shlex.quote(dst)} 2>&1 | tail -3",
+                     timeout=90)
     text = (o or e or "")
     m = re.search(r"([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)", text)
     rx = re.search(r"(\d+) received", text)
     return {"sent": n, "recv": int(rx.group(1)) if rx else 0,
             "min_avg_max_ms": [float(x) for x in m.groups()[:3]] if m else None,
             "evidence": text[:200]}
+
+
+G8_COUNT_SRC = r"""#!/usr/bin/env bash
+# Count SYNs seen in the gate P3 capture. Kept as an uploaded file because the
+# filter's [ ] & characters die in nested ssh quoting.
+set -u
+pcap="$1" port="$2" dst="$3"
+total=$(tcpdump -r "$pcap" -nn 2>/dev/null | grep -c "\[S\]")
+syns=$(tcpdump -r "$pcap" -nn "tcp[tcpflags] \& tcp-syn != 0 and dst host $dst and dst port $port" 2>/dev/null | grep -c .)
+captured=$(grep -oE '[0-9]+ packets captured' "$4" | head -1 | grep -oE '[0-9]+')
+echo "total_S_flag_lines=$total syn_filter_lines=$syns captured=$captured"
+"""
 
 
 def g7_g8(sess: E8Session, out_dir: Path) -> dict:
@@ -130,14 +155,17 @@ def g7_g8(sess: E8Session, out_dir: Path) -> dict:
     dur = 30
     hz = 1000.0 / c["probe"]["interval_ms"]
 
-    # dedicated capture so tcpdump's own drop stats survive (stderr -> file)
+    # dedicated capture so tcpdump's own drop stats survive (stderr -> file);
+    # stdout MUST go to /dev/null or the backgrounded tcpdump keeps the exec
+    # channel open and the ssh call blocks forever.
     sess.sudo(sess.nodes["victim"],
               f"ip netns exec victim nohup tcpdump -i any -nn -w {remote}/g8.pcap "
               f"'tcp and (dst net 2001:db8:100::100 or src net 2001:db8:100::100)' "
-              f"2>{remote}/g8.err &")
+              f">/dev/null 2>{remote}/g8.err &", timeout=30)
     sess.sudo(sess.nodes["clients"],
               f"ip netns exec {fa['netns']} nohup python3 {remote}/probe.py "
-              f"{fa['dst']} {fa['dport']} {hz} {dur} {remote}/g7.jsonl >/dev/null 2>&1 &")
+              f"{fa['dst']} {fa['dport']} {hz} {dur} {remote}/g7.jsonl "
+              f">/dev/null 2>&1 &", timeout=30)
     time.sleep(dur + 4)
     sess.sudo(sess.nodes["victim"], "pkill -f 'tcpdump -i any' || true")
     time.sleep(2)
@@ -153,12 +181,20 @@ def g7_g8(sess: E8Session, out_dir: Path) -> dict:
                  for a, b in zip(used, used[1:]))
     p95 = jit[int(0.95 * len(jit))] / 1e6 if jit else None
 
-    filt = (f"tcp[tcpflags] & tcp-syn != 0 and dst port {fa['dport']} "
-            f"and dst {fa['dst']}")
-    syns, _ = sess.sudo(sess.nodes["victim"],
-                        f"tcpdump -r {remote}/g8.pcap -nn {shlex.quote(filt)} "
-                        f"2>/dev/null | wc -l", timeout=90)
-    syn_n = int((syns or "0").strip() or 0)
+    sess.upload_text(sess.nodes["victim"], G8_COUNT_SRC, "/tmp/g8count.sh")
+    out, _ = sess.sudo(sess.nodes["victim"],
+                       f"sed -i 's/\\r$//' /tmp/g8count.sh; bash /tmp/g8count.sh "
+                       f"{remote}/g8.pcap {fa['dport']} {fa['dst']} {remote}/g8.err",
+                       timeout=120)
+    counts = {}
+    for tok in (out or "").split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            if v.isdigit():
+                counts[k] = int(v)
+    syn_n = counts.get("syn_filter_lines", -1)
+    if syn_n < 0:
+        syn_n = counts.get("total_S_flag_lines", 0)
     g8err = (out_dir / "g8.err").read_text(encoding="utf-8")
     m = re.search(r"(\d+) packets? dropped by kernel", g8err)
     dropped_by_kernel = int(m.group(1)) if m else -1
@@ -167,7 +203,8 @@ def g7_g8(sess: E8Session, out_dir: Path) -> dict:
     sess.sudo(sess.nodes["clients"], f"rm -rf {remote} || true")
     return {"seconds": dur, "sent": len(rows), "usable": len(used),
             "delivery": round(delivery, 5), "p95_jitter_ms": round(p95, 3) if p95 is not None else None,
-            "syn_in_capture": syn_n, "capture_vs_probes_ratio": round(syn_n / max(1, len(rows)), 4),
+            "syn_in_capture": syn_n, "capture_counts": counts,
+            "capture_vs_probes_ratio": round(syn_n / max(1, len(rows)), 4),
             "dropped_by_kernel": dropped_by_kernel, "capture_err": g8err[:300]}
 
 
@@ -181,6 +218,11 @@ def main(argv=None) -> int:
     out_dir = EXP_DIR / "results/raw/e8"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     evid: dict = {"slice": args.slice, "generated": stamp, "router_kind": c["router_kind"]}
+    out_path = out_dir / f"gate_p3_{args.slice}_{stamp}.json"
+
+    def emit() -> None:  # incremental: a hung phase must not lose earlier evidence
+        evid["checks"] = [{"name": n, "ok": ok} for n, ok in CHECKS]
+        out_path.write_text(json.dumps(evid, indent=2), encoding="utf-8")
 
     # ---- G6-F: clocks + RTT -----------------------------------------------
     offs = chrony(sess, "g6", out_dir)
@@ -190,12 +232,15 @@ def main(argv=None) -> int:
     check("G6-F chrony offset spread < budget", spread < c["clock"]["max_offset_ms"],
           f"spread={spread:.3f}ms budget={c['clock']['max_offset_ms']}ms")
     seg = c["segments"]["to-scram"]
-    rtt_sr = rtt(sess, "scram", seg["router_ip"])
+    rtt_sr = rtt(sess, "scram", seg["router_ip"], inner="scram-gobgp-1")
     rtt_rs = rtt(sess, "router", seg["scram_ip"])
-    rtt_cv = rtt(sess, "clients", c["flows"]["F-A"]["dst"])
-    evid["g6_rtt_ms"] = {"scram_to_router": rtt_sr, "router_to_scram": rtt_rs,
-                         "clients_to_victim": rtt_cv}
-    check("G6-F baseline RTTs recorded", all(r["recv"] >= 15 for r in (rtt_sr, rtt_rs, rtt_cv)))
+    rtt_cv = rtt(sess, "clients", c["flows"]["F-A"]["dst"], netns="attacker")
+    evid["g6_rtt_ms"] = {"scram_gobgp_to_router": rtt_sr, "router_to_scram_gobgp": rtt_rs,
+                         "clients_attacker_to_victim": rtt_cv}
+    check("G6-F baseline RTTs recorded", all(r["recv"] >= 15 for r in (rtt_sr, rtt_rs, rtt_cv)),
+          json.dumps({k: {"recv": v["recv"], "rtt": v["min_avg_max_ms"]}
+                      for k, v in evid["g6_rtt_ms"].items()}))
+    emit()
 
     # ---- G7-F / G8-F: probe grid + capture completeness --------------------
     m = g7_g8(sess, out_dir)
@@ -209,6 +254,7 @@ def main(argv=None) -> int:
           f"syns={m['syn_in_capture']} probes={m['sent']} ratio={m['capture_vs_probes_ratio']}")
     check("G8-F 0 packets dropped by capture kernel", m["dropped_by_kernel"] == 0,
           f"dropped={m['dropped_by_kernel']}")
+    emit()
 
     # ---- restart x3 with full mini-cycle after each -----------------------
     cycles = []
@@ -229,16 +275,16 @@ def main(argv=None) -> int:
                                       "nft_gone", "fa_restored"))
         check(f"restart cycle {cyc}: BGP+API recover, enforce+withdraw mini-cycle", ok,
               json.dumps(res)[:150])
+        emit()
     evid["restart_cycles"] = cycles
 
     # clean slate after the cycles
     rst = reset_frr.main(["--slice", args.slice, "--reason", "post-gate-p3"])
     check("reset_frr clean after gate P3", rst == 0)
 
-    p = out_dir / f"gate_p3_{args.slice}_{stamp}.json"
-    p.write_text(json.dumps(evid, indent=2), encoding="utf-8")
+    emit()
     npass = sum(1 for _, ok in CHECKS if ok)
-    log(f"evidence -> {p}")
+    log(f"evidence -> {out_path}")
     log(f"gate P3: {npass}/{len(CHECKS)} checks passed")
     return 0 if npass == len(CHECKS) else 1
 

@@ -114,12 +114,17 @@ run starts (this file is frozen at that moment):
 
 | condition | pilot M3 median | pilot M3 SD |
 | --- | --- | --- |
-| rtbh | _pilot_ | _pilot_ |
-| flowspec | _pilot_ | _pilot_ |
+| rtbh | 587.5 ms | 199.1 ms |
+| flowspec | 415.7 ms | 108.4 ms |
 
-Frozen margin: **200 ms floor unless the pilot's pooled SD raises it**; the
-effective value is written into `config/fabric.yaml` `schedule.h3_margin_ms`
-with the pilot timestamp before the first `purpose: measurement` trial.
+Pilot round 2026-12-11 03:18-04:00Z: 18/18 accepted (3 warm-ups + 5/condition,
+seed 20261210, interleaved, zero rejections). Pooled within-condition SD =
+160.3 ms, 3x = 481 ms.
+
+Frozen margin: **500 ms** (200 ms floor raised by the pilot; 481 rounded up to
+the next 50). Pinned in `config/fabric.yaml` `schedule.h3_margin_ms` at
+2026-12-11 04:05Z, before any `purpose: measurement` trial. **This file is
+frozen at that moment; every sentence above line 122 predates the pilot.**
 
 ## Known measurement caveats recorded before the run
 
@@ -139,6 +144,18 @@ with the pilot timestamp before the first `purpose: measurement` trial.
   pilot shows a bimodal M4 (request-path vs beat-tick withdrawal), M4 is
   reported as the full distribution, not a single median, and the beat cadence
   (30 s) is cited as the mechanism.
+   Pilot observation (rtbh-04, 03:59Z): an M4 interval with left edge 0.0 arises when
+   the SCRAM withdrawal lands *while F-A is still blackholed* - the drop window ends
+   at the delete, so the restore interval is clamped to its floor by construction,
+   not by measurement error. Floor convention (frozen here, pre-measurement): the
+   left edge of a clamped M4 interval is reported as 0.0, but its resolution floor
+   is stated as ~10 ms (probe cadence) plus the clock budget, and such trials are
+   separately counted in the M4 distribution (clamped vs measured), because a
+   near-zero M4 there reflects SCRAM finishing the delete before the probe grid saw
+   the drop stabilize. Related acceptance rule (added here, before any measurement
+   trial): any trial whose M3 upper edge falls within 2 s of `delete_at` gets a
+   SCRAM-early-delete check (django/beat logs under rawlogs/) before acceptance,
+   so a mid-window automatic withdrawal is never mistaken for a timed restore.
 - NIC_Basic is a shared NIC; per-VM 2 vCPU may make SCRAM itself slower than
   the laptop lab. VM sizes are in every manifest so virtualization cost is
   attributable, per GOAL §12 pitfalls.

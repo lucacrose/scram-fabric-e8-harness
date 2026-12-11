@@ -204,6 +204,24 @@ def start_capture(sess: E8Session, tid: str, remote_dir: str) -> None:
               f"{shlex.quote(c['bpf_bgp'])} >/dev/null 2>&1 &")
 
 
+def stage_logs(sess: E8Session, since_iso: str, out_dir: Path) -> None:
+    """E5-style stage evidence (prereg caveat: SCRAM-side stages come from the
+    stack's own logs on scram-vm; router install times come from the agent
+    journal). Raw saves only; parsing happens in analysis."""
+    raw = out_dir / "rawlogs"
+    raw.mkdir(exist_ok=True)
+    for cname in ("scram-django-1", "scram-celery-worker-1", "scram-celery-beat-1",
+                  "scram-translator-1", "scram-gobgp-1"):
+        o, e = sess.run(sess.nodes["scram"],
+                        f"docker logs --since {since_iso} {cname} 2>&1 | tail -400",
+                        timeout=90)
+        (raw / f"{cname}.log").write_text((o or "") + (e or ""), encoding="utf-8")
+    o, e = sess.sudo(sess.nodes["router"],
+                     f"journalctl -u e8-enforce -u e8-gobgp --since '{since_iso}' --no-pager",
+                     timeout=90)
+    (raw / "router_agent.log").write_text((o or "") + (e or ""), encoding="utf-8")
+
+
 def stop_capture(sess: E8Session) -> None:
     for role in ("victim", "clients", "router"):
         sess.sudo(sess.nodes[role], "pkill -f 'tcpdump -i any' || true")
@@ -375,6 +393,8 @@ def main(argv=None) -> int:
     # 4. let the window close, stop captures, download everything
     time.sleep(max(0, window + 5 - (time.time() - actor_started)))
     stop_capture(sess)
+    stage_logs(sess, datetime.fromtimestamp(probe_started, timezone.utc)
+               .strftime("%Y-%m-%dT%H:%M:%SZ"), out_dir)
     if actions:
         for fn in ("actor.jsonl", "actor.err"):
             try:

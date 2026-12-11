@@ -136,7 +136,18 @@ def main(argv=None) -> int:
     evidence["kernel_after_inject"] = post
     step("S3d kernel enforcement state appeared", post[:1500], state_grew(base, post))
 
-    # S4a: data plane - F-A from the attacker netns must be 100% dropped
+    # S4a: data plane - F-A from the attacker netns must be 100% dropped.
+    # Re-assert first: SCRAM's 30 s perform_process_updates beat reprocesses
+    # stale DB entries and re-pushes their withdrawal, which evicts the
+    # manually injected NLRI (not in SCRAM's DB) if a tick lands mid-smoke
+    # (observed on scram-e8-b 06:02:12 -> nft rule gone 06:02:13).
+    out, _ = sess.run(router, "nft list table inet e8_fs", timeout=60)
+    if f"tcp dport {fa['dport']}" not in out:
+        evidence["S4a_reinject_after_beat"] = out
+        sess.run(scram,
+                 f"docker exec scram-gobgp-1 gobgp global rib -a ipv6-flowspec "
+                 f"add match {spec}", timeout=60)
+        time.sleep(2)
     out, dropped = tcp_probe(sess, fa["netns"], fa["dst"], fa["dport"])
     step("S4a attack flow (TCP match) dropped", out, dropped)
 

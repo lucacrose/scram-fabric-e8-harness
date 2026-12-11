@@ -143,11 +143,20 @@ def _router_state_counts(sess: E8Session) -> dict:
 
 
 def assert_bgp(sess: E8Session) -> dict:
-    nbr = cfg()["segments"]["to-scram"]["scram_ip"]
+    # Queried from the scram container: the peer entry it lists is the ROUTER's
+    # address (scram_ip only appears in the router-side neigh output).
+    nbr = cfg()["segments"]["to-scram"]["router_ip"]
     o, _ = sess.run(sess.nodes["scram"],
                     "docker exec scram-gobgp-1 gobgp -j neigh", timeout=60)
-    # gobgp JSON reports sessionState "ESTABLISHED" (uppercase).
-    est = nbr in o and re.search(r"established", o, re.I) is not None
+    # gobgp v4 -j reports session_state as the integer enum (6 == ESTABLISHED).
+    est = False
+    try:
+        for peer in json.loads(o):
+            conf, st = peer.get("conf") or {}, peer.get("state") or {}
+            if conf.get("neighbor_address") == nbr and st.get("session_state") == 6:
+                est = True
+    except (json.JSONDecodeError, TypeError):
+        pass
     return {"ok": est, "evidence": o[:400]}
 
 
